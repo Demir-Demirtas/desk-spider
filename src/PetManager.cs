@@ -1,0 +1,557 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace DeskSpider
+{
+    /// <summary>Owns the spiders, webs, the fly, the tray icon, the menu and the single animation timer.</summary>
+    internal sealed class PetManager : ApplicationContext
+    {
+        public readonly Settings S;
+        public readonly List<Spider> Spiders = new List<Spider>();
+        public Fly Fly;
+        readonly List<Web> webs = new List<Web>();
+        Rectangle[] screens, monitors; // where spiders may walk / the whole monitors
+        SignWindow sign;
+        ControlPanel panel;
+
+        public float CursorX, CursorY, CursorVX, CursorVY, CursorSpeed;
+        public float CursorIdle; // seconds since the mouse last moved
+
+        readonly NotifyIcon tray;
+        readonly ContextMenuStrip menu;
+        readonly Timer timer;
+        readonly Stopwatch clock = Stopwatch.StartNew();
+        readonly float dpi;
+        double last;
+        bool userHidden, fullscreenHidden, menuOpen, quitting;
+        float fsCheck, topCheck, saveTimer = 300, trayTimer, breakTimer, changeCheck, nearCheck;
+
+        static readonly string[] Names = { "Boris", "Pixel", "Noodle", "Fuzz", "Ziggy", "Pepper", "Shadow", "Sprinkle" };
+        static readonly string[] BreakNotes =
+        {
+            "Time to stretch!",
+            "Drink some water.",
+            "Look away from the screen for 20 seconds.",
+            "Stand up and walk around a bit.",
+            "Roll your shoulders and relax.",
+        };
+
+        public const int MaxSpiders = 6;
+        public static readonly (string, float)[] Sizes = { ("Tiny", 0.5f), ("Small", 0.62f), ("Medium", 0.75f), ("Large", 0.95f), ("Huge", 1.25f) };
+        public static readonly (string, int)[] QuietChoices = { ("1 min", 1), ("3 min", 3), ("5 min", 5), ("10 min", 10), ("Never", 0) };
+        public static readonly (string, int)[] BreakChoices = { ("Off", 0), ("30 min", 30), ("45 min", 45), ("1 hour", 60), ("90 min", 90) };
+
+        public PetManager(System.Threading.WaitHandle showPanel, bool openPanel)
+        {
+            S = Settings.Load();
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) dpi = g.DpiX / 96f;
+            RefreshScreens();
+
+            menu = BuildMenu();
+            tray = new NotifyIcon { Icon = AppIcon.Get(SystemInformation.SmallIconSize.Width), Text = "Desk Spider", ContextMenuStrip = menu, Visible = true };
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowPanel(); };
+            if (Settings.StartWithWindows) Settings.StartWithWindows = true; // keeps the path right if the exe was moved
+
+            var p = Control.MousePosition;
+            CursorX = p.X; CursorY = p.Y;
+
+            AddSpider(true);
+            for (int i = 0; i < S.Friends; i++) AddSpider(false);
+
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+            Desktop.ScreenChanged(); // prime
+
+            timer = new Timer { Interval = 30 };
+            timer.Tick += Tick;
+            last = clock.Elapsed.TotalSeconds;
+            timer.Start();
+
+            // the exe was opened again while we are running
+            var ui = System.Threading.SynchronizationContext.Current;
+            System.Threading.ThreadPool.RegisterWaitForSingleObject(showPanel, (o, t) => ui.Post(x => ShowPanel(), null), null, -1, false);
+            if (openPanel) ShowPanel();
+        }
+
+        // ------------------------------------------------------------------ control panel
+
+        public bool UserHidden => userHidden;
+        public bool Hidden => userHidden || fullscreenHidden;
+        public bool HasWebs => webs.Count > 0;
+        public bool OverPanel(float x, float y) => panel != null && panel.Visible && panel.Bounds.Contains((int)x, (int)y);
+
+        void ShowPanel()
+        {
+            if (quitting) return;
+            if (panel == null)
+            {
+                panel = new ControlPanel(this);
+                panel.FormClosed += (s, e) => { panel.Dispose(); panel = null; };
+            }
+            panel.Present();
+        }
+
+        public void SetScale(float value)
+        {
+            S.Scale = value;
+            RefreshScreens();
+            foreach (var sp in Spiders) sp.SetScale(K);
+            S.Save();
+        }
+
+        public void SetSpecies(Theme th)
+        {
+            S.Species = th.Name;
+            var t = Main;
+            if (t != null) { t.Theme = th; t.SetScale(K); }
+            S.Save();
+        }
+
+        public void SetQuietMinutes(int minutes) { S.QuietMinutes = minutes; S.Save(); }
+        public void SetBreakMinutes(int minutes) { S.BreakMinutes = minutes; breakTimer = 0; S.Save(); }
+
+        public void ToggleFullscreenSetting()
+        {
+            S.HideInFullscreen = !S.HideInFullscreen;
+            S.Save();
+            if (!S.HideInFullscreen && fullscreenHidden) { fullscreenHidden = false; ApplyVisibility(); }
+        }
+
+        public void ToggleRest(Spider t)
+        {
+            if (t == null) return;
+            if (t.IsResting) t.WakeUp(); else t.Nap();
+        }
+
+        public void AddFriend()
+        {
+            if (Spiders.Count >= MaxSpiders) return;
+            AddSpider(false);
+            S.Friends = Spiders.Count - 1;
+            S.Save();
+        }
+
+        public void Rename(string name)
+        {
+            name = name.Trim();
+            if (name.Length == 0 || Main == null) return;
+            if (name.Length > 20) name = name.Substring(0, 20);
+            Main.Name = S.Name = name;
+            S.Save();
+        }
+
+        float K => S.Scale * dpi;
+        public float QuietSecondsBeforeWeb => S.QuietMinutes <= 0 ? float.MaxValue : S.QuietMinutes * 60f;
+
+        // ------------------------------------------------------------------ screens
+
+        /// <summary>Spiders may walk everywhere except the taskbar; legs need a little extra room there.</summary>
+        void RefreshScreens()
+        {
+            var all = Screen.AllScreens;
+            monitors = all.Select(s => s.Bounds).ToArray();
+            int legs = (int)(38 * K);
+            screens = all.Select(s =>
+            {
+                var b = s.Bounds; var w = s.WorkingArea;
+                return Rectangle.FromLTRB(
+                    w.Left > b.Left ? w.Left + legs : b.Left, w.Top > b.Top ? w.Top + legs : b.Top,
+                    w.Right < b.Right ? w.Right - legs : b.Right, w.Bottom < b.Bottom ? w.Bottom - legs : b.Bottom);
+            }).ToArray();
+        }
+
+        /// <summary>Pushes a point that is over (or almost over) a taskbar back onto the desktop.</summary>
+        public void KeepOffTaskbar(ref float x, ref float y)
+        {
+            for (int i = 0; i < monitors.Length; i++)
+            {
+                if (!monitors[i].Contains((int)x, (int)y)) continue;
+                var r = screens[i]; var b = monitors[i];
+                if (r.Left > b.Left && x < r.Left) x = r.Left;
+                if (r.Top > b.Top && y < r.Top) y = r.Top;
+                if (r.Right < b.Right && x > r.Right) x = r.Right;
+                if (r.Bottom < b.Bottom && y > r.Bottom) y = r.Bottom;
+                return;
+            }
+        }
+
+        public Rectangle ScreenAt(float x, float y)
+        {
+            foreach (var b in screens) if (b.Contains((int)x, (int)y)) return b;
+            var best = screens[0]; float bestD = float.MaxValue;
+            foreach (var b in screens)
+            {
+                float d = M.Len(x - M.Clamp(x, b.Left, b.Right), y - M.Clamp(y, b.Top, b.Bottom));
+                if (d < bestD) { bestD = d; best = b; }
+            }
+            return best;
+        }
+
+        public bool OnAnyScreen(float x, float y)
+        {
+            foreach (var b in screens) if (b.Contains((int)x, (int)y)) return true;
+            return false;
+        }
+
+        // ------------------------------------------------------------------ spiders
+
+        void AddSpider(bool main)
+        {
+            Theme theme;
+            if (main) theme = Theme.Get(S.Species);
+            else
+            {
+                var others = Theme.All.Where(t => t.Name != S.Species).ToArray();
+                theme = others[M.Rng.Next(others.Length)];
+            }
+            var sp = new Spider(this, main, theme, K);
+            if (main) { sp.Name = S.Name; sp.Hunger = S.Hunger; sp.Energy = S.Energy; }
+            else sp.Name = Names[M.Rng.Next(Names.Length)];
+            if (userHidden || fullscreenHidden) sp.SetVisible(false);
+            Spiders.Add(sp);
+        }
+
+        public void RemoveFriend()
+        {
+            var f = Spiders.LastOrDefault(s => !s.IsMain);
+            if (f == null) return;
+            Spiders.Remove(f);
+            RemoveWeb(f.MyWeb);
+            f.Dispose();
+            S.Friends = Spiders.Count - 1;
+            S.Save();
+        }
+
+        public Spider Main => Spiders.FirstOrDefault(s => s.IsMain);
+
+        // ------------------------------------------------------------------ loop
+
+        void Tick(object sender, EventArgs e)
+        {
+            double now = clock.Elapsed.TotalSeconds;
+            float dt = (float)Math.Min(0.1, now - last);
+            last = now;
+            if (dt <= 0) return;
+
+            var p = Control.MousePosition;
+            float cvx = (p.X - CursorX) / dt, cvy = (p.Y - CursorY) / dt;
+            CursorVX += (cvx - CursorVX) * 0.5f;
+            CursorVY += (cvy - CursorVY) * 0.5f;
+            CursorSpeed = M.Len(CursorVX, CursorVY);
+            CursorIdle = CursorSpeed > 12 ? 0 : CursorIdle + dt;
+            CursorX = p.X; CursorY = p.Y;
+
+            fsCheck -= dt;
+            if (fsCheck <= 0)
+            {
+                fsCheck = 1f;
+                bool fs = S.HideInFullscreen && Desktop.IsFullscreenForeground();
+                if (fs != fullscreenHidden) { fullscreenHidden = fs; ApplyVisibility(); }
+            }
+
+            if (userHidden || fullscreenHidden)
+            {
+                foreach (var s in Spiders) s.TickStatsOnly(dt);
+                return;
+            }
+
+            changeCheck -= dt;
+            if (changeCheck <= 0)
+            {
+                changeCheck = 0.1f;
+                if (Desktop.ScreenChanged() && !menuOpen)
+                    foreach (var s in Spiders) s.Startle();
+            }
+
+            nearCheck -= dt;
+            if (nearCheck <= 0)
+            {
+                nearCheck = 0.3f;
+                foreach (var s in Spiders) s.LookAround(menuOpen);
+            }
+
+            foreach (var s in Spiders.ToArray()) s.Update(dt);
+
+            if (Fly != null)
+            {
+                var target = Main ?? Spiders.FirstOrDefault();
+                if (target != null)
+                {
+                    Fly.Update(dt, ScreenAt(target.X, target.Y), target.X, target.Y, webs);
+                    if (Fly.Dead) { Fly.Dispose(); Fly = null; }
+                }
+            }
+
+            if (sign != null && sign.Dismissed) { sign.Dispose(); sign = null; }
+            if (S.BreakMinutes > 0)
+            {
+                breakTimer += dt;
+                if (breakTimer >= S.BreakMinutes * 60f) { breakTimer = 0; ShowBreak(); }
+            }
+
+            topCheck -= dt;
+            if (topCheck <= 0)
+            {
+                topCheck = 2f;
+                RefreshScreens(); // the taskbar may have moved
+                foreach (var s in Spiders) s.KeepOnTop();
+                Fly?.KeepOnTop();
+            }
+
+            trayTimer -= dt;
+            if (trayTimer <= 0)
+            {
+                trayTimer = 2f;
+                var m = Main;
+                if (m != null)
+                {
+                    tray.Text = Trim(m.StatsLine, 63);
+                    S.Hunger = m.Hunger; S.Energy = m.Energy;
+                }
+            }
+
+            saveTimer -= dt;
+            if (saveTimer <= 0) { saveTimer = 300; S.Save(); }
+        }
+
+        static string Trim(string s, int max) => s.Length <= max ? s : s.Substring(0, max - 1) + "…";
+
+        void OnDisplayChanged(object sender, EventArgs e)
+        {
+            RefreshScreens();
+            ClearWebs();
+            foreach (var s in Spiders) { s.KeepInside(); s.Startle(); }
+        }
+
+        void ShowBreak()
+        {
+            sign?.Dispose();
+            var m = Main;
+            var wa = m != null ? Screen.FromPoint(new Point((int)m.X, (int)m.Y)).WorkingArea : Screen.PrimaryScreen.WorkingArea;
+            sign = new SignWindow(BreakNotes[M.Rng.Next(BreakNotes.Length)], wa, K);
+            m?.Visit(sign.Left0 + sign.W - 14 * K, sign.Top0 + 8 * K);
+        }
+
+        /// <summary>Is there something of ours (other than webs) at this point?</summary>
+        public bool CoveredByUs(float x, float y)
+        {
+            float r = 64 * K;
+            foreach (var s in Spiders) if (Math.Abs(s.X - x) < r && Math.Abs(s.Y - y) < r) return true;
+            if (Fly != null && Math.Abs(Fly.X - x) < 45 * K && Math.Abs(Fly.Y - y) < 45 * K) return true;
+            if (sign != null && x > sign.Left0 - 5 && x < sign.Left0 + sign.W + 5 && y > sign.Top0 - 5 && y < sign.Top0 + sign.H + 5) return true;
+            if (OverPanel(x, y)) return true;
+            foreach (var b in monitors) if (b.Contains((int)x, (int)y)) return false;
+            return true; // off the edge of the screen
+        }
+
+        // ------------------------------------------------------------------ flies and webs
+
+        public void SpawnFly()
+        {
+            if (Fly != null || Spiders.Count == 0) return;
+            var m = Main ?? Spiders[0];
+            Fly = new Fly(ScreenAt(m.X, m.Y), K);
+            if (userHidden || fullscreenHidden) Fly.Hide();
+        }
+
+        public void CatchFly()
+        {
+            if (Fly == null) return;
+            Fly.Dispose();
+            Fly = null;
+        }
+
+        /// <summary>Makes a new web for this spider in a free corner of its screen (top corners first).</summary>
+        public Web CreateWeb(Spider owner)
+        {
+            if (owner.MyWeb != null) return owner.MyWeb;
+            var wa = Screen.FromPoint(new Point((int)owner.X, (int)owner.Y)).WorkingArea;
+            var mon = Screen.FromPoint(new Point((int)owner.X, (int)owner.Y)).Bounds;
+            // not in corners that touch a taskbar at the bottom: the spider would hang over it
+            var corners = wa.Bottom < mon.Bottom ? new[] { 0, 1 } : new[] { 0, 1, 2, 3 };
+            var free = corners.Where(c => !webs.Any(w => w.WorkArea == wa && w.Corner == c)).ToList();
+            if (free.Count == 0) return null;
+            int corner = free
+                .OrderBy(c => c >= 2 ? 1 : 0)
+                .ThenBy(c => M.Len((c == 1 || c == 3 ? wa.Right : wa.Left) - owner.X, (c >= 2 ? wa.Bottom : wa.Top) - owner.Y))
+                .First();
+            var web = new Web(wa, corner, K, owner);
+            webs.Add(web);
+            web.ShowWeb();
+            if (userHidden || fullscreenHidden) web.Hide();
+            return web;
+        }
+
+        void RemoveWeb(Web w)
+        {
+            if (w == null) return;
+            webs.Remove(w);
+            w.OwnerSpider?.ForgetWeb();
+            if (Fly != null && Fly.StuckIn == w) { Fly.Stuck = false; Fly.StuckIn = null; Fly.Spook(); }
+            w.Dispose();
+        }
+
+        public void ClearWebs()
+        {
+            foreach (var w in webs.ToList()) RemoveWeb(w);
+        }
+
+        // ------------------------------------------------------------------ visibility
+
+        public void ToggleHidden()
+        {
+            userHidden = !userHidden;
+            ApplyVisibility();
+        }
+
+        void ApplyVisibility()
+        {
+            bool vis = !userHidden && !fullscreenHidden;
+            foreach (var s in Spiders) s.SetVisible(vis);
+            foreach (var w in webs) { if (vis) w.ShowWeb(); else w.Hide(); }
+            if (Fly != null) { if (vis) Fly.Show(); else Fly.Hide(); }
+            if (sign != null) { if (vis) sign.Show(); else sign.Hide(); }
+        }
+
+        // ------------------------------------------------------------------ menu
+
+        ToolStripMenuItem statsItem, napItem, hideItem, removeFriendItem, addFriendItem, startupItem, fullscreenItem;
+        ToolStripMenuItem sizeMenu, lookMenu, breakMenu, webMenu;
+        Spider menuTarget;
+
+        public void ShowMenu(Control owner, Spider who)
+        {
+            menuTarget = who;
+            Native.SetForegroundWindow(owner.Handle);
+            menu.Show(Control.MousePosition);
+        }
+
+        ContextMenuStrip BuildMenu()
+        {
+            var m = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true };
+            statsItem = new ToolStripMenuItem("…") { Enabled = false };
+            m.Items.Add(statsItem);
+            m.Items.Add(new ToolStripSeparator());
+
+            var open = new ToolStripMenuItem("Open control panel", null, (s, e) => ShowPanel());
+            open.Font = new Font(open.Font, FontStyle.Bold);
+            m.Items.Add(open);
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(new ToolStripMenuItem("Release a fly", null, (s, e) => SpawnFly()));
+            m.Items.Add(new ToolStripMenuItem("Spin a web now", null, (s, e) => (menuTarget ?? Main)?.RequestWeb()));
+            napItem = new ToolStripMenuItem("Rest", null, (s, e) => ToggleRest(menuTarget ?? Main));
+            m.Items.Add(napItem);
+            m.Items.Add(new ToolStripSeparator());
+
+            addFriendItem = new ToolStripMenuItem("Add another spider", null, (s, e) => AddFriend());
+            removeFriendItem = new ToolStripMenuItem("Remove a spider", null, (s, e) => RemoveFriend());
+            m.Items.Add(addFriendItem);
+            m.Items.Add(removeFriendItem);
+            m.Items.Add(new ToolStripSeparator());
+
+            sizeMenu = new ToolStripMenuItem("Size");
+            foreach (var (label, value) in Sizes)
+            {
+                var item = new ToolStripMenuItem(label) { Tag = value };
+                item.Click += (s, e) => SetScale(value);
+                sizeMenu.DropDownItems.Add(item);
+            }
+            m.Items.Add(sizeMenu);
+
+            lookMenu = new ToolStripMenuItem("Species");
+            foreach (var th in Theme.All)
+            {
+                var item = new ToolStripMenuItem(th.Name) { Tag = th.Name };
+                item.Click += (s, e) => SetSpecies(th);
+                lookMenu.DropDownItems.Add(item);
+            }
+            m.Items.Add(lookMenu);
+
+            webMenu = new ToolStripMenuItem("Build a web when left alone for");
+            foreach (var (label, minutes) in QuietChoices)
+            {
+                var item = new ToolStripMenuItem(label) { Tag = minutes };
+                item.Click += (s, e) => SetQuietMinutes(minutes);
+                webMenu.DropDownItems.Add(item);
+            }
+            m.Items.Add(webMenu);
+
+            breakMenu = new ToolStripMenuItem("Break reminders every");
+            foreach (var (label, minutes) in BreakChoices)
+            {
+                var item = new ToolStripMenuItem(label) { Tag = minutes };
+                item.Click += (s, e) => SetBreakMinutes(minutes);
+                breakMenu.DropDownItems.Add(item);
+            }
+            m.Items.Add(breakMenu);
+
+            fullscreenItem = new ToolStripMenuItem("Hide during full-screen apps", null, (s, e) => ToggleFullscreenSetting());
+            startupItem = new ToolStripMenuItem("Start with Windows", null, (s, e) => Settings.StartWithWindows = !Settings.StartWithWindows);
+            m.Items.Add(fullscreenItem);
+            m.Items.Add(startupItem);
+            m.Items.Add(new ToolStripMenuItem("Clear webs", null, (s, e) => ClearWebs()));
+            m.Items.Add(new ToolStripMenuItem("Rename your spider…", null, (s, e) => AskName()));
+            m.Items.Add(new ToolStripSeparator());
+
+            hideItem = new ToolStripMenuItem("Hide spiders", null, (s, e) => ToggleHidden());
+            m.Items.Add(hideItem);
+            m.Items.Add(new ToolStripMenuItem("Quit", null, (s, e) => Quit()));
+
+            m.Opening += (s, e) => { menuOpen = true; RefreshMenu(); };
+            m.Closed += (s, e) => { menuTarget = null; menuOpen = false; Desktop.ScreenChanged(); };
+            return m;
+        }
+
+        void RefreshMenu()
+        {
+            var t = menuTarget ?? Main;
+            statsItem.Text = t != null ? t.StatsLine : "Desk Spider";
+            if (t != null && t.IsMain && S.FliesEaten > 0) statsItem.Text += $" ({S.FliesEaten} flies caught)";
+            napItem.Text = t != null && t.IsResting ? "Wake up" : "Rest";
+            addFriendItem.Enabled = Spiders.Count < MaxSpiders;
+            removeFriendItem.Enabled = Spiders.Count > 1;
+            hideItem.Text = userHidden ? "Show spiders" : "Hide spiders";
+            fullscreenItem.Checked = S.HideInFullscreen;
+            startupItem.Checked = Settings.StartWithWindows;
+            foreach (ToolStripMenuItem i in sizeMenu.DropDownItems) i.Checked = Math.Abs((float)i.Tag - S.Scale) < 0.01f;
+            foreach (ToolStripMenuItem i in lookMenu.DropDownItems) i.Checked = (string)i.Tag == S.Species;
+            foreach (ToolStripMenuItem i in webMenu.DropDownItems) i.Checked = (int)i.Tag == S.QuietMinutes;
+            foreach (var o in breakMenu.DropDownItems)
+                if (o is ToolStripMenuItem i && i.Tag is int min) i.Checked = min == S.BreakMinutes;
+        }
+
+        void AskName()
+        {
+            var main = Main;
+            if (main == null) return;
+            string name = Microsoft.VisualBasic.Interaction.InputBox("What should your spider be called?", "Desk Spider", main.Name);
+            Rename(name);
+        }
+
+        // ------------------------------------------------------------------ icon & shutdown
+
+        public void Quit()
+        {
+            if (quitting) return;
+            quitting = true;
+            panel?.Close();
+            timer.Stop();
+            var m = Main;
+            if (m != null) { S.Hunger = m.Hunger; S.Energy = m.Energy; }
+            S.Friends = Spiders.Count - 1;
+            S.Save();
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+            ClearWebs();
+            foreach (var s in Spiders) s.Dispose();
+            Spiders.Clear();
+            Fly?.Dispose();
+            sign?.Dispose();
+            tray.Visible = false;
+            tray.Dispose();
+            ExitThread();
+        }
+    }
+}
