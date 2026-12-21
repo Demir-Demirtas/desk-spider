@@ -78,7 +78,7 @@ namespace DeskSpider
         public static float DpiOf(IntPtr hWnd)
         {
             try { uint d = GetDpiForWindow(hWnd); if (d > 0) return d; }
-            catch (EntryPointNotFoundException) { } // before Windows 10 1607
+            catch (Exception) { } // before Windows 10 1607
             using (var g = System.Drawing.Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX;
         }
 

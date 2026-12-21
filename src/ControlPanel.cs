@@ -14,49 +14,57 @@ namespace DeskSpider
     /// </summary>
     internal sealed class ControlPanel : Form
     {
-        enum Kind { Button, Segment, Toggle, Card, Minimise, Close }
+        enum Kind { Button, Segment, Toggle, Card, Swatch, Tab, Minimise, Close }
+        const int AnyTab = -1, SpiderTab = 0, GeneralTab = 1;
 
         sealed class Item
         {
             public Kind Kind;
             public RectangleF R;
+            public int Tab = AnyTab;
             public Func<string> Text;
             public Action Click;
-            public Func<bool> On, Enabled;
-            public Theme Theme;
+            public Func<bool> On, Enabled, Shown;
+            public Func<Theme> Pic;
+            public Func<Color> Colour;
             public string Spoken; // for screen readers, when the text alone isn't clear
             public bool IsOn => On != null && On();
             public bool IsEnabled => Enabled == null || Enabled();
         }
 
-        const int W = 780, H = 584, TitleH = 44;
+        const int W = 780, H = 600, TitleH = 44;
         const float RX = 304, RW = 452; // the settings column
-        const float SizeY = 244, WebY = 306, BreakY = 368, CountY = 412;
+        const float TabY = 50, TabH = 38, TopY = 102;
+        const float CardY = TopY + 22, CardW = 107, CardH = 84, TintY = 418, SizeY = 478;
+        const float WebY = TopY + 22, BreakY = TopY + 84, ToggleY = TopY + 140;
 
         static readonly Color Bg = Hex(0x16151A), Surface = Hex(0x211F27), SurfaceHot = Hex(0x2C2934), Line = Hex(0x3B3744),
             Silk = Hex(0xEEEAE2), Dim = Hex(0xA39DAB), Amber = Hex(0xE3A038), AmberHot = Hex(0xF0B45A), Ink = Hex(0x1D1406);
-        static readonly RectangleF PreviewR = new RectangleF(24, 54, 252, 204), StatsR = new RectangleF(24, 262, 252, 136);
+        static readonly RectangleF PreviewR = new RectangleF(24, TopY, 252, 190), StatsR = new RectangleF(24, TopY + 196, 252, 104);
 
         readonly PetManager mgr;
         readonly List<Item> items = new List<Item>();
+        readonly Item[] spiderTabs = new Item[PetManager.MaxSpiders];
+        Item addTab;
         readonly Timer timer = new Timer { Interval = 33 };
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         readonly Font body = Px(12.5f), small = Px(11.5f), strong = Px(12.5f, true), title = Px(14, true), nameFont = Px(20, true);
         readonly Theme titleSpider = Theme.ForIcon(3.4f, 0, false);
         float z = 1;
         Item hot, pressed, renameItem;
-        int focus = -1;
+        int focus = -1, tab = SpiderTab, laidOut = -1;
         bool showFocus, startup = Settings.StartWithWindows;
+        Spider picked;
         TextBox nameBox;
         double last;
         float statsT;
         string lastState = "";
 
         // the spider in the preview
-        const float PK = 1.4f;
         readonly Legs legs = new Legs();
-        float px, py, ph = -0.6f, ptx, pty, pauseT = 1, tuck = 1;
+        float px, py, ph = -0.6f, ptx, pty, pauseT = 1, tuck = 1, pk = 1.4f;
         Theme shown;
+        Spider shownSpider;
 
         public ControlPanel(PetManager mgr)
         {
@@ -70,6 +78,7 @@ namespace DeskSpider
             Icon = AppIcon.Get(48);
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
             BuildItems();
+            LayoutTabs();
 
             var wa = Screen.FromPoint(MousePosition).WorkingArea;
             Location = new Point(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2); // so the window belongs to that monitor
@@ -79,15 +88,26 @@ namespace DeskSpider
 
             px = ptx = PreviewR.X + PreviewR.Width / 2;
             py = pty = PreviewR.Y + PreviewR.Height / 2;
-            shown = SpiderTheme;
-            legs.Reset(px, py, ph, PK, shown, 1);
+            ShowSpider(Picked);
             timer.Tick += (s, e) => Animate();
             timer.Start();
         }
 
         static Color Hex(int rgb) => Color.FromArgb(255, rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255);
         static Font Px(float px, bool semibold = false) => new Font(semibold ? "Segoe UI Semibold" : "Segoe UI", px, GraphicsUnit.Pixel);
-        Theme SpiderTheme => mgr.Main?.Theme ?? Theme.Get(mgr.S.Species);
+
+        /// <summary>The spider whose tab is open (your first spider if that one has gone).</summary>
+        Spider Picked
+        {
+            get
+            {
+                if (picked == null || !mgr.Spiders.Contains(picked)) picked = mgr.Main;
+                return picked;
+            }
+        }
+
+        /// <summary>Spiders with long legs are drawn a little smaller so that they fit.</summary>
+        static float Fit(Theme th, float k, float legs = 1.1f) => k * Math.Min(1f, legs / th.LegScale / Math.Max(1f, th.LegLen[0] * 0.9f));
 
         protected override CreateParams CreateParams
         {
@@ -123,35 +143,108 @@ namespace DeskSpider
             items.Add(new Item { Kind = Kind.Minimise, R = new RectangleF(W - 88, 6, 40, 32), Text = () => "Minimise", Click = () => WindowState = FormWindowState.Minimized });
             items.Add(new Item { Kind = Kind.Close, R = new RectangleF(W - 46, 6, 40, 32), Text = () => "Close", Click = Close });
 
-            // left: the spider
-            renameItem = Button(202, 268, 74, 28, () => "Rename", BeginRename);
-            Button(24, 412, 122, 34, () => "Release a fly", mgr.SpawnFly, () => mgr.Fly == null && !mgr.Hidden);
-            Button(154, 412, 122, 34, () => "Spin a web", () => mgr.Main?.RequestWeb(), () => !mgr.Hidden);
-            Button(24, 454, 122, 34, () => mgr.Main != null && mgr.Main.IsResting ? "Wake up" : "Rest", () => mgr.ToggleRest(mgr.Main), () => !mgr.Hidden);
-            Button(154, 454, 122, 34, () => "Clear webs", mgr.ClearWebs, () => mgr.HasWebs);
+            // tabs: one per spider, a + to add one, and the settings for all of them
+            for (int i = 0; i < spiderTabs.Length; i++)
+            {
+                int n = i;
+                Spider SpiderAt() => n < mgr.Spiders.Count ? mgr.Spiders[n] : null;
+                spiderTabs[i] = new Item
+                {
+                    Kind = Kind.Tab, Text = () => SpiderAt()?.Name ?? "", Pic = () => SpiderAt()?.Theme, Shown = () => SpiderAt() != null,
+                    On = () => tab == SpiderTab && SpiderAt() == Picked, Click = () => Pick(SpiderAt()),
+                };
+                items.Add(spiderTabs[i]);
+            }
+            addTab = new Item
+            {
+                Kind = Kind.Tab, Text = () => "+", Spoken = "Add a spider", Shown = () => mgr.Spiders.Count < PetManager.MaxSpiders,
+                Click = () => { var sp = mgr.AddFriend(); if (sp != null) Pick(sp); },
+            };
+            items.Add(addTab);
+            items.Add(new Item
+            {
+                Kind = Kind.Tab, R = new RectangleF(W - 24 - 92, TabY, 92, TabH), Text = () => "Settings", Spoken = "Settings for all spiders",
+                On = () => tab == GeneralTab, Click = () => { EndRename(true); tab = GeneralTab; Invalidate(); },
+            });
 
-            // right: settings
+            // ---- a spider's tab: left, the spider
+            int t = SpiderTab;
+            renameItem = Button(t, 202, TopY + 200, 74, 28, () => "Rename", BeginRename);
+            Button(t, 24, TopY + 310, 122, 34, () => "Release a fly", mgr.SpawnFly, () => mgr.Fly == null && !mgr.Hidden);
+            Button(t, 154, TopY + 310, 122, 34, () => "Spin a web", () => Picked?.RequestWeb(), () => !mgr.Hidden);
+            Button(t, 24, TopY + 352, 122, 34, () => Picked != null && Picked.IsResting ? "Wake up" : "Rest", () => mgr.ToggleRest(Picked), () => !mgr.Hidden);
+            Button(t, 154, TopY + 352, 122, 34, () => "Send away", () => { EndRename(false); mgr.RemoveSpider(Picked); ShowSpider(Picked); },
+                () => mgr.Spiders.Count > 1, "Send this spider away");
+
+            // right: how it looks
             for (int i = 0; i < Theme.All.Length; i++)
             {
                 var th = Theme.All[i];
                 items.Add(new Item
                 {
-                    Kind = Kind.Card, Theme = th, Text = () => th.Name, Spoken = "Species: " + th.Name,
-                    R = new RectangleF(RX + i % 3 * 153.5f, 76 + i / 3 * 70, 145, 62),
-                    On = () => S.Species == th.Name, Click = () => mgr.SetSpecies(th),
+                    Kind = Kind.Card, Tab = t, Pic = () => Theme.Get(th.Name, Picked?.Look.Tint ?? "Natural"), Text = () => th.Name, Spoken = "Species: " + th.Name,
+                    R = new RectangleF(RX + i % 4 * (CardW + 8), CardY + i / 4 * (CardH + 8), CardW, CardH),
+                    On = () => Picked?.Look.Species == th.Name, Click = () => mgr.SetSpecies(Picked, th.Name),
                 });
             }
-            Segments(SizeY, "Size", PetManager.Sizes, v => Math.Abs(v - S.Scale) < 0.01f, mgr.SetScale);
-            Segments(WebY, "Build a web when left alone for", PetManager.QuietChoices, v => v == S.QuietMinutes, mgr.SetQuietMinutes);
-            Segments(BreakY, "Break reminders every", PetManager.BreakChoices, v => v == S.BreakMinutes, mgr.SetBreakMinutes);
+            float sw = RW / Theme.Tints.Length;
+            for (int i = 0; i < Theme.Tints.Length; i++)
+            {
+                var tint = Theme.Tints[i];
+                items.Add(new Item
+                {
+                    Kind = Kind.Swatch, Tab = t, R = new RectangleF(RX + i * sw, TintY, sw, 32), Text = () => tint.Name, Spoken = "Colour: " + tint.Name,
+                    Colour = () => tint.Swatch.IsEmpty ? Theme.Get(Picked?.Look.Species ?? "", "Natural").AbdomenLight : tint.Swatch,
+                    On = () => Picked?.Look.Tint == tint.Name, Click = () => mgr.SetTint(Picked, tint.Name),
+                });
+            }
+            Segments(t, SizeY, "Size", PetManager.Sizes, v => Picked != null && Math.Abs(v - Picked.Look.Scale) < 0.01f, v => mgr.SetScale(Picked, v));
 
-            Button(RX + RW - 108, CountY, 32, 30, () => "\u2212", mgr.RemoveFriend, () => mgr.Spiders.Count > 1, "Remove a spider");
-            Button(RX + RW - 32, CountY, 32, 30, () => "+", mgr.AddFriend, () => mgr.Spiders.Count < PetManager.MaxSpiders, "Add a spider");
-            items.Add(new Item { Kind = Kind.Toggle, R = new RectangleF(RX, 448, RW, 30), Text = () => "Hide during full-screen apps", On = () => S.HideInFullscreen, Click = mgr.ToggleFullscreenSetting });
-            items.Add(new Item { Kind = Kind.Toggle, R = new RectangleF(RX, 482, RW, 30), Text = () => "Start with Windows", On = () => startup, Click = ToggleStartup });
+            // ---- settings for all spiders
+            t = GeneralTab;
+            Button(t, 24, TopY + 310, 122, 34, () => "Add a spider", () => { var sp = mgr.AddFriend(); if (sp != null) Pick(sp); },
+                () => mgr.Spiders.Count < PetManager.MaxSpiders);
+            Button(t, 154, TopY + 310, 122, 34, () => "Clear webs", mgr.ClearWebs, () => mgr.HasWebs);
+            Segments(t, WebY, "Build a web when left alone for", PetManager.QuietChoices, v => v == S.QuietMinutes, mgr.SetQuietMinutes);
+            Segments(t, BreakY, "Break reminders every", PetManager.BreakChoices, v => v == S.BreakMinutes, mgr.SetBreakMinutes);
+            items.Add(new Item { Kind = Kind.Toggle, Tab = t, R = new RectangleF(RX, ToggleY, RW, 30), Text = () => "Hide during full-screen apps", On = () => S.HideInFullscreen, Click = mgr.ToggleFullscreenSetting });
+            items.Add(new Item { Kind = Kind.Toggle, Tab = t, R = new RectangleF(RX, ToggleY + 36, RW, 30), Text = () => "Start with Windows", On = () => startup, Click = ToggleStartup });
 
-            Button(RX + RW - 246, 534, 130, 34, () => mgr.UserHidden ? "Show spiders" : "Hide spiders", mgr.ToggleHidden);
-            Button(RX + RW - 108, 534, 108, 34, () => "Quit", () => BeginInvoke(new Action(mgr.Quit)));
+            Button(AnyTab, RX + RW - 246, H - 50, 130, 34, () => mgr.UserHidden ? "Show spiders" : "Hide spiders", mgr.ToggleHidden);
+            Button(AnyTab, RX + RW - 108, H - 50, 108, 34, () => "Quit", () => BeginInvoke(new Action(mgr.Quit)));
+        }
+
+        /// <summary>Places the spider tabs and the + after them; called when spiders come or go.</summary>
+        void LayoutTabs()
+        {
+            int n = mgr.Spiders.Count;
+            if (n == laidOut) return;
+            laidOut = n;
+            const float tw = 98, gap = 4;
+            for (int i = 0; i < spiderTabs.Length; i++) spiderTabs[i].R = new RectangleF(24 + i * (tw + gap), TabY, tw, TabH);
+            addTab.R = new RectangleF(24 + n * (tw + gap), TabY, 36, TabH);
+            Invalidate();
+        }
+
+        void Pick(Spider sp)
+        {
+            if (sp == null) return;
+            EndRename(true);
+            picked = sp;
+            tab = SpiderTab;
+            ShowSpider(sp);
+            Invalidate();
+        }
+
+        void ShowSpider(Spider sp)
+        {
+            shownSpider = sp;
+            shown = sp?.Theme ?? Theme.All[0];
+            pk = Fit(shown, 1.4f);
+            px = M.Clamp(px, PreviewR.Left + 60, PreviewR.Right - 60);
+            py = M.Clamp(py, PreviewR.Top + 60, PreviewR.Bottom - 60);
+            legs.Reset(px, py, ph, pk, shown, tuck);
+            InvalidateUnits(PreviewR);
         }
 
         void ToggleStartup()
@@ -160,14 +253,14 @@ namespace DeskSpider
             startup = Settings.StartWithWindows;
         }
 
-        Item Button(float x, float y, float w, float h, Func<string> text, Action click, Func<bool> enabled = null, string spoken = null)
+        Item Button(int onTab, float x, float y, float w, float h, Func<string> text, Action click, Func<bool> enabled = null, string spoken = null)
         {
-            var it = new Item { Kind = Kind.Button, R = new RectangleF(x, y, w, h), Text = text, Click = click, Enabled = enabled, Spoken = spoken };
+            var it = new Item { Kind = Kind.Button, Tab = onTab, R = new RectangleF(x, y, w, h), Text = text, Click = click, Enabled = enabled, Spoken = spoken };
             items.Add(it);
             return it;
         }
 
-        void Segments<T>(float y, string label, (string, T)[] choices, Func<T, bool> isOn, Action<T> set)
+        void Segments<T>(int onTab, float y, string label, (string, T)[] choices, Func<T, bool> isOn, Action<T> set)
         {
             float sw = RW / choices.Length;
             for (int i = 0; i < choices.Length; i++)
@@ -175,11 +268,13 @@ namespace DeskSpider
                 var (text, value) = choices[i];
                 items.Add(new Item
                 {
-                    Kind = Kind.Segment, R = new RectangleF(RX + i * sw, y, sw, 30), Text = () => text, Spoken = label + ": " + text,
+                    Kind = Kind.Segment, Tab = onTab, R = new RectangleF(RX + i * sw, y, sw, 30), Text = () => text, Spoken = label + ": " + text,
                     On = () => isOn(value), Click = () => set(value),
                 });
             }
         }
+
+        bool Showing(Item it) => (it.Tab == AnyTab || it.Tab == tab) && (it.Shown == null || it.Shown());
 
         // ------------------------------------------------------------------ animation
 
@@ -190,13 +285,31 @@ namespace DeskSpider
             last = now;
             if (dt <= 0) return;
 
-            var main = mgr.Main;
-            bool resting = main != null && main.IsResting;
+            LayoutTabs();
+            var sp = Picked;
+            if (sp != shownSpider || (sp != null && sp.Theme != shown)) ShowSpider(sp);
+            if (tab == SpiderTab) AnimatePreview(sp, dt);
+
+            statsT -= dt;
+            if (statsT <= 0)
+            {
+                statsT = 0.5f;
+                if (tab == SpiderTab) InvalidateUnits(StatsR);
+                // repaint the rest only when something changed, e.g. through the right-click menu
+                string state = mgr.Spiders.Count + "/" + tab + "/" + mgr.S.FliesEaten;
+                foreach (var it in items) if (Showing(it)) state += it.Text() + it.IsOn + it.IsEnabled;
+                if (state != lastState) { lastState = state; Invalidate(); }
+            }
+        }
+
+        void AnimatePreview(Spider sp, float dt)
+        {
+            bool resting = sp != null && sp.IsResting;
             var c = PointToClient(MousePosition);
             var m = new PointF(c.X / z, c.Y / z);
-            var room = RectangleF.Inflate(PreviewR, -62, -60);
+            float inset = Math.Min(82, shown.Reach * pk * 0.75f);
+            var room = RectangleF.Inflate(PreviewR, -inset, -Math.Min(inset, PreviewR.Height / 2 - 12));
             float ox = px, oy = py, oh = ph, oldTuck = tuck;
-            if (shown != SpiderTheme) { shown = SpiderTheme; legs.Reset(px, py, ph, PK, shown, tuck); InvalidateUnits(PreviewR); }
             tuck = M.Approach(tuck, resting ? 0.8f : 1f, dt * 0.6f);
             if (!resting)
             {
@@ -212,19 +325,8 @@ namespace DeskSpider
                     px += (float)Math.Cos(ph) * move; py += (float)Math.Sin(ph) * move;
                 }
             }
-            bool stepping = legs.Update(px, py, ph, (px - ox) / dt, (py - oy) / dt, PK, shown, tuck, dt);
+            bool stepping = legs.Update(px, py, ph, (px - ox) / dt, (py - oy) / dt, pk, shown, tuck, dt);
             if (stepping || px != ox || py != oy || ph != oh || tuck != oldTuck) InvalidateUnits(PreviewR);
-
-            statsT -= dt;
-            if (statsT <= 0)
-            {
-                statsT = 0.5f;
-                InvalidateUnits(StatsR);
-                // repaint the rest only when something changed, e.g. through the right-click menu
-                string state = mgr.Spiders.Count.ToString();
-                foreach (var it in items) state += it.Text() + it.IsOn + it.IsEnabled;
-                if (state != lastState) { lastState = state; Invalidate(); }
-            }
         }
 
         void InvalidateUnits(RectangleF r) => Invalidate(Rectangle.Ceiling(new RectangleF(r.X * z, r.Y * z, r.Width * z, r.Height * z)));
@@ -237,7 +339,7 @@ namespace DeskSpider
 
         // ------------------------------------------------------------------ painting
 
-        static readonly StringFormat Centre = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        static readonly StringFormat Centre = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
         static readonly StringFormat Near = new StringFormat(StringFormatFlags.NoWrap) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
         static readonly StringFormat Far = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
 
@@ -251,7 +353,7 @@ namespace DeskSpider
             g.ScaleTransform(z, z);
             var clip = new RectangleF(e.ClipRectangle.X / z, e.ClipRectangle.Y / z, e.ClipRectangle.Width / z, e.ClipRectangle.Height / z);
 
-            if (clip.IntersectsWith(PreviewR)) PaintPreview(g);
+            if (clip.IntersectsWith(PreviewR)) { if (tab == SpiderTab) PaintPreview(g); else PaintGroup(g); }
             if (RectangleF.Inflate(PreviewR, 2, 2).Contains(clip)) return; // only the spider moved
 
             using (var silk = new Pen(Color.FromArgb(26, 214, 218, 226), 1f))
@@ -262,21 +364,34 @@ namespace DeskSpider
 
             Renderer.DrawStill(g, 32, 23, -0.8f, 0.3f, titleSpider);
             Say(g, "Desk Spider", title, Silk, new RectangleF(50, 0, 300, TitleH), Near);
+            using (var p = new Pen(Line)) g.DrawLine(p, 24, TabY + TabH, W - 24, TabY + TabH);
 
-            PaintStats(g);
-            Label(g, "Species", 54);
-            Label(g, "Size", SizeY - 22);
-            Label(g, "Build a web when left alone for", WebY - 22);
-            Label(g, "Break reminders every", BreakY - 22);
-            Say(g, "Spiders on your screen", body, Silk, new RectangleF(RX, CountY, 240, 30), Near);
-            Say(g, mgr.Spiders.Count.ToString(), strong, Silk, new RectangleF(RX + RW - 76, CountY, 44, 30), Centre);
-            using (var p = new Pen(Line)) g.DrawLine(p, 24, 522, W - 24, 522);
-            Say(g, "Your spider stays when you close this window. To come", small, Dim, new RectangleF(24, 533, 350, 18), Near);
-            Say(g, "back, click its tray icon or open DeskSpider.exe again.", small, Dim, new RectangleF(24, 551, 350, 18), Near);
+            if (tab == SpiderTab)
+            {
+                PaintStats(g);
+                var sp = Picked;
+                Label(g, "Species", TopY);
+                string tint = sp?.Look.Tint ?? "Natural";
+                if (hot != null && hot.Kind == Kind.Swatch && Showing(hot)) tint = hot.Text();
+                Label(g, "Colour: " + tint, TintY - 22);
+                Label(g, "Size", SizeY - 22);
+                Fill(g, new RectangleF(RX, SizeY, RW, 30), 8, Surface);
+                Fill(g, new RectangleF(RX, TintY, RW, 32), 8, Surface);
+            }
+            else
+            {
+                PaintTotals(g);
+                Label(g, "Build a web when left alone for", WebY - 22);
+                Label(g, "Break reminders every", BreakY - 22);
+                foreach (var y in new[] { WebY, BreakY }) Fill(g, new RectangleF(RX, y, RW, 30), 8, Surface);
+            }
 
-            foreach (var y in new[] { SizeY, WebY, BreakY }) Fill(g, new RectangleF(RX, y, RW, 30), 8, Surface);
+            using (var p = new Pen(Line)) g.DrawLine(p, 24, H - 64, W - 24, H - 64);
+            Say(g, "Your spiders stay when you close this window. To come", small, Dim, new RectangleF(24, H - 53, 350, 18), Near);
+            Say(g, "back, click the tray icon or open DeskSpider.exe again.", small, Dim, new RectangleF(24, H - 35, 350, 18), Near);
+
             for (int i = 0; i < items.Count; i++)
-                if (clip.IntersectsWith(RectangleF.Inflate(items[i].R, 6, 6))) PaintItem(g, items[i], showFocus && i == focus);
+                if (Showing(items[i]) && clip.IntersectsWith(RectangleF.Inflate(items[i].R, 6, 6))) PaintItem(g, items[i], showFocus && i == focus);
             using (var p = new Pen(Line)) g.DrawRectangle(p, 0.5f, 0.5f, W - 1, H - 1);
         }
 
@@ -350,22 +465,51 @@ namespace DeskSpider
                 g.SetClip(card, CombineMode.Intersect);
                 using (var silk = new Pen(Color.FromArgb(95, 240, 242, 248), 1f))
                     PaintWeb(g, silk, PreviewR.Right - 34, PreviewR.Top + 30, 190, 0.2);
-                var m = mgr.Main;
-                Renderer.Draw(g, px, py, ph, PK, shown, legs.Feet, m != null && m.Mode == Mode.Eat);
+                var m = Picked;
+                Renderer.Draw(g, px, py, ph, pk, shown, legs.Feet, m != null && m.Mode == Mode.Eat);
+            }
+            g.Restore(st);
+        }
+
+        /// <summary>On the settings tab: everyone together.</summary>
+        void PaintGroup(Graphics g)
+        {
+            var st = g.Save();
+            using (var card = Round(PreviewR, 12))
+            {
+                Glow(g, PreviewR, card);
+                g.SetClip(card, CombineMode.Intersect);
+                using (var silk = new Pen(Color.FromArgb(95, 240, 242, 248), 1f))
+                    PaintWeb(g, silk, PreviewR.Right - 34, PreviewR.Top + 30, 190, 0.2);
+                int n = mgr.Spiders.Count, cols = n <= 1 ? 1 : n <= 4 ? 2 : 3, rows = (n + cols - 1) / cols;
+                float cw = PreviewR.Width / cols, ch = PreviewR.Height / rows;
+                for (int i = 0; i < n; i++)
+                {
+                    var th = mgr.Spiders[i].Theme;
+                    float k = Math.Min(1.3f, Math.Min(cw, ch) * 0.46f / th.Reach);
+                    Renderer.DrawStill(g, PreviewR.X + (i % cols + 0.5f) * cw, PreviewR.Y + (i / cols + 0.5f) * ch, -(float)Math.PI / 2 + (i % 3 - 1) * 0.35f, k, th);
+                }
             }
             g.Restore(st);
         }
 
         void PaintStats(Graphics g)
         {
-            var m = mgr.Main;
+            var m = Picked;
             if (m == null) return;
-            if (nameBox == null) Say(g, m.Name, nameFont, Silk, new RectangleF(21, 264, 178, 34), Near);
-            Say(g, mgr.Hidden ? "Hidden" : m.Activity, small, Dim, new RectangleF(24, 297, 250, 20), Near);
-            Bar(g, "Fed", m.Hunger, 324);
-            Bar(g, "Energy", m.Energy, 348);
-            Say(g, "Flies caught", body, Silk, new RectangleF(24, 372, 120, 20), Near);
-            Say(g, mgr.S.FliesEaten.ToString(), strong, Silk, new RectangleF(196, 372, 80, 20), Far);
+            if (nameBox == null) Say(g, m.Name, nameFont, Silk, new RectangleF(21, TopY + 196, 178, 34), Near);
+            Say(g, mgr.Hidden ? "Hidden" : m.Activity, small, Dim, new RectangleF(24, TopY + 229, 250, 20), Near);
+            Bar(g, "Fed", m.Hunger, TopY + 254);
+            Bar(g, "Energy", m.Energy, TopY + 278);
+        }
+
+        void PaintTotals(Graphics g)
+        {
+            int n = mgr.Spiders.Count;
+            Say(g, n == 1 ? "1 spider on your screen" : $"{n} spiders on your screen", nameFont, Silk, new RectangleF(21, TopY + 196, 255, 34), Near);
+            Say(g, "Each spider has its own tab above.", small, Dim, new RectangleF(24, TopY + 229, 250, 20), Near);
+            Say(g, "Flies caught", body, Silk, new RectangleF(24, TopY + 256, 120, 20), Near);
+            Say(g, mgr.S.FliesEaten.ToString(), strong, Silk, new RectangleF(196, TopY + 256, 80, 20), Far);
         }
 
         void Bar(Graphics g, string label, float value, float y)
@@ -392,6 +536,12 @@ namespace DeskSpider
                     if (on || over) Fill(g, RectangleF.Inflate(r, -3, -3), 6, on ? Amber : Line);
                     Say(g, it.Text(), on ? strong : body, on ? Ink : Silk, r, Centre);
                     break;
+                case Kind.Swatch:
+                    if (on || over) Fill(g, RectangleF.Inflate(r, -3, -3), 6, on ? Amber : Line);
+                    float d = 18, sx = r.X + (r.Width - d) / 2, sy = r.Y + (r.Height - d) / 2;
+                    using (var b = new SolidBrush(it.Colour())) g.FillEllipse(b, sx, sy, d, d);
+                    using (var p = new Pen(on ? Ink : Color.FromArgb(120, Silk), 1.2f)) g.DrawEllipse(p, sx, sy, d, d);
+                    break;
                 case Kind.Toggle:
                     Say(g, it.Text(), body, Silk, new RectangleF(r.X, r.Y, r.Width - 60, r.Height), Near);
                     var t = new RectangleF(r.Right - 42, r.Y + 4, 42, 22);
@@ -399,15 +549,31 @@ namespace DeskSpider
                     if (!on) Outline(g, t, 11, Dim);
                     using (var b = new SolidBrush(on ? Ink : Dim)) g.FillEllipse(b, on ? t.Right - 18 : t.X + 4, t.Y + 4, 14, 14);
                     break;
+                case Kind.Tab:
+                    if (on || over) Fill(g, new RectangleF(r.X, r.Y, r.Width, r.Height + 6), 8, on ? Surface : SurfaceHot);
+                    if (on) using (var b = new SolidBrush(Amber)) g.FillRectangle(b, r.X + 8, r.Bottom - 2.5f, r.Width - 16, 2.5f);
+                    var th = it.Pic?.Invoke();
+                    if (th != null)
+                    {
+                        Renderer.DrawStill(g, r.X + 17, r.Y + r.Height / 2, -(float)Math.PI / 2, Fit(th, 0.3f), th, 0.5f);
+                        Say(g, it.Text(), on ? strong : body, on ? Silk : Dim, new RectangleF(r.X + 32, r.Y, r.Width - 36, r.Height), Near);
+                    }
+                    else Say(g, it.Text(), it.Text() == "+" ? title : on ? strong : body, on || it.Text() == "+" ? Silk : Dim, r, Centre);
+                    break;
                 case Kind.Card:
                     Fill(g, r, 10, over ? SurfaceHot : Surface);
                     Outline(g, r, 10, on ? Amber : over ? Dim : Line, on ? 2 : 1);
-                    var pic = new RectangleF(r.X + 6, r.Y + 6, 50, 50);
-                    using (var p = Round(pic, 8)) Glow(g, pic, p);
-                    Renderer.DrawStill(g, pic.X + 25, pic.Y + 25.5f, -(float)Math.PI / 2, 0.54f, it.Theme);
-                    var words = it.Text().Split(' '); // "House spider" goes on two lines
-                    for (int i = 0; i < words.Length; i++)
-                        Say(g, words[i], on ? strong : body, Silk, new RectangleF(r.X + 60, r.Y + r.Height / 2 - words.Length * 8.5f + i * 17, 84, 17), Near);
+                    var pic = new RectangleF(r.X + 5, r.Y + 5, r.Width - 10, 56);
+                    var ct = it.Pic();
+                    using (var p = Round(pic, 8))
+                    {
+                        Glow(g, pic, p);
+                        var cs = g.Save();
+                        g.SetClip(p, CombineMode.Intersect);
+                        Renderer.DrawStill(g, pic.X + pic.Width / 2, pic.Y + pic.Height / 2 + 2, -(float)Math.PI / 2, Fit(ct, 0.6f, 1.1f), ct);
+                        g.Restore(cs);
+                    }
+                    Say(g, it.Text(), on ? strong : small, on ? Silk : Dim, new RectangleF(r.X + 2, pic.Bottom, r.Width - 4, r.Bottom - pic.Bottom), Centre);
                     break;
                 default:
                     if (over) Fill(g, r, 8, SurfaceHot);
@@ -431,12 +597,12 @@ namespace DeskSpider
         void BeginRename()
         {
             if (nameBox != null) { EndRename(true); return; }
-            if (mgr.Main == null) return;
+            if (Picked == null) return;
             nameBox = new TextBox
             {
-                BorderStyle = BorderStyle.FixedSingle, BackColor = Surface, ForeColor = Silk, MaxLength = 20, Text = mgr.Main.Name,
+                BorderStyle = BorderStyle.FixedSingle, BackColor = Surface, ForeColor = Silk, MaxLength = 20, Text = Picked.Name,
                 Font = new Font("Segoe UI", 15 * z, GraphicsUnit.Pixel), AccessibleName = "Spider name",
-                Bounds = new Rectangle((int)(24 * z), (int)(268 * z), (int)(168 * z), (int)(28 * z)),
+                Bounds = new Rectangle((int)(24 * z), (int)((TopY + 200) * z), (int)(168 * z), (int)(28 * z)),
             };
             renameItem.Text = () => "Save";
             Controls.Add(nameBox);
@@ -450,7 +616,7 @@ namespace DeskSpider
             if (nameBox == null) return;
             var box = nameBox;
             nameBox = null;
-            if (save) mgr.Rename(box.Text);
+            if (save) mgr.Rename(Picked, box.Text);
             renameItem.Text = () => "Rename";
             Controls.Remove(box);
             box.Font.Dispose();
@@ -462,15 +628,17 @@ namespace DeskSpider
 
         Item At(Point p)
         {
-            foreach (var it in items) if (it.R.Contains(p.X / z, p.Y / z)) return it;
+            foreach (var it in items) if (Showing(it) && it.R.Contains(p.X / z, p.Y / z)) return it;
             return null;
         }
 
         void SetHot(Item it)
         {
             if (it == hot) return;
+            var old = hot;
             foreach (var i in new[] { hot, it }) if (i != null) InvalidateUnits(RectangleF.Inflate(i.R, 4, 4));
             hot = it;
+            if ((it?.Kind ?? Kind.Button) == Kind.Swatch || (old?.Kind ?? Kind.Button) == Kind.Swatch) InvalidateUnits(new RectangleF(RX, TintY - 22, RW, 20));
             Cursor = it != null && it.IsEnabled ? Cursors.Hand : Cursors.Default;
         }
 
@@ -515,7 +683,7 @@ namespace DeskSpider
                 case Keys.Tab: case Keys.Right: case Keys.Down: Step(1); return true;
                 case Keys.Tab | Keys.Shift: case Keys.Left: case Keys.Up: Step(-1); return true;
                 case Keys.Enter: case Keys.Space:
-                    if (showFocus && focus >= 0) Run(items[focus]);
+                    if (showFocus && focus >= 0 && Showing(items[focus])) Run(items[focus]);
                     return true;
             }
             return base.ProcessCmdKey(ref msg, key);
@@ -523,11 +691,11 @@ namespace DeskSpider
 
         void Step(int by)
         {
-            if (focus < 0) focus = by > 0 ? 1 : 2; // start with the spider, not the window buttons
+            if (focus < 0) focus = by > 0 ? 1 : 2; // start with the tabs, not the window buttons
             for (int i = 0; i < items.Count; i++)
             {
                 focus = (focus + by + items.Count) % items.Count;
-                if (items[focus].IsEnabled) break;
+                if (items[focus].IsEnabled && Showing(items[focus])) break;
             }
             showFocus = true;
             AccessibilityNotifyClients(AccessibleEvents.Focus, focus);
@@ -599,11 +767,12 @@ namespace DeskSpider
             public override AccessibleObject Parent => parent;
             public override string Name { get => it.Spoken ?? it.Text(); set { } }
             public override AccessibleRole Role => it.Kind == Kind.Toggle ? AccessibleRole.CheckButton
-                : it.Kind == Kind.Segment || it.Kind == Kind.Card ? AccessibleRole.RadioButton : AccessibleRole.PushButton;
+                : it.Kind == Kind.Tab ? AccessibleRole.PageTab
+                : it.Kind == Kind.Segment || it.Kind == Kind.Card || it.Kind == Kind.Swatch ? AccessibleRole.RadioButton : AccessibleRole.PushButton;
             public override Rectangle Bounds =>
                 p.RectangleToScreen(Rectangle.Round(new RectangleF(it.R.X * p.z, it.R.Y * p.z, it.R.Width * p.z, it.R.Height * p.z)));
             public override AccessibleStates State => AccessibleStates.Focusable | (it.IsOn ? AccessibleStates.Checked : 0)
-                | (it.IsEnabled ? 0 : AccessibleStates.Unavailable) | (p.showFocus && p.focus >= 0 && p.items[p.focus] == it ? AccessibleStates.Focused : 0);
+                | (it.IsEnabled ? 0 : AccessibleStates.Unavailable) | (p.Showing(it) ? 0 : AccessibleStates.Invisible) | (p.showFocus && p.focus >= 0 && p.items[p.focus] == it ? AccessibleStates.Focused : 0);
             public override string DefaultAction => "Press";
             public override void DoDefaultAction() => p.BeginInvoke(new Action(() => p.Run(it)));
         }

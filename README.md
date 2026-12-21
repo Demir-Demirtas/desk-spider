@@ -1,6 +1,6 @@
 # Desk Spider 🕷️
 
-![Desk Spider species and an orb web](assets/hero.png)
+![The twelve Desk Spider species, and the colours they come in](assets/hero.png)
 
 A realistic little spider that lives on your Windows screen, seen from above as if it
 were really sitting on the glass. It wanders around in short bursts like a real spider,
@@ -39,18 +39,27 @@ click **More info → Run anyway**.
 * **Hunts**: pick **Release a fly**. Flies buzz around and land now and then; the spider
   stalks a landed fly and lunges. Flies that hit a web get stuck and the spider comes to eat.
 * **Pick it up**: drag it with the mouse and its legs flail; let go and it runs.
+* **Twelve species**, from everyday ones to eccentric ones: a peacock spider with a striped fan, a mirror
+  spider with silver plates, a spiny orb-weaver, a happy-face spider, a sapphire tarantula, a daddy long-legs
+  on stilts and a crab spider with its legs held out sideways.
+* **A whole family**: up to 6 spiders at once, each with its own name, species, colour and size.
 
 ### Control panel
 
-Everything is in the panel, and also in the menu you get by right-clicking the spider or its tray icon:
+Every spider gets its own tab in the panel; **+** adds another one (up to 6). Right-clicking a spider
+opens a menu with the same choices for that spider.
 
-* **Species**: House spider, Black widow, Jumping spider, Wolf spider, Garden spider, Tarantula
+* **Species**: House spider, Black widow, Jumping spider, Garden spider, Tarantula, Peacock spider,
+  Mirror spider, Spiny orb-weaver, Happy-face spider, Sapphire tarantula, Daddy long-legs, Crab spider
+* **Colour**: Natural, Gold, Ruby, Emerald, Ocean, Violet, Albino, Shadow
 * **Size**: Tiny, Small, Medium, Large, Huge
-* **Release a fly**, **Spin a web**, **Rest**, **Clear webs**
+* **Rename**, **Release a fly**, **Spin a web**, **Rest**, **Send away**
+
+The **Settings** tab holds what goes for all of them:
+
 * **Build a web when left alone for** 1 / 3 / 5 / 10 minutes, or never
-* **Spiders on your screen**: up to 6
-* **Break reminders**, **Hide during full-screen apps**, **Start with Windows**, **Rename**
-* **Hide spiders**, **Quit**
+* **Break reminders**, **Hide during full-screen apps**, **Start with Windows**
+* **Add a spider**, **Clear webs**, **Hide spiders**, **Quit**
 
 Settings are kept in `%AppData%\DeskSpider\settings.ini`.
 
@@ -69,6 +78,8 @@ pushing a tag like `v1.0.0` attaches it to a release.
 ## How it works
 
 * **Drawing**: the spider is drawn with code, not sprites (`src/Renderer.cs`), seen from above.
+  A species is just a handful of colours and proportions (`src/Theme.cs`), so adding species and
+  colours costs no memory to speak of.
   Each leg is a two-segment chain. Feet are planted in screen space and step in an
   alternating tetrapod gait when they fall too far behind, like a real spider's.
 * **Transparency**: every spider, web and fly is a borderless layered window updated with
@@ -78,7 +89,7 @@ pushing a tag like `v1.0.0` attaches it to a release.
 * **Brain**: a small state machine (`src/Spider.cs`): idle, wander, flee, hunt, hunt the cursor, eat, spin, rest.
 * **Webs**: `src/Extras.cs` builds an orb web as a list of strokes in the order a real
   orb weaver lays them; the spider walks along whichever stroke is being laid.
-* **Control panel**: `src/ControlPanel.cs` is one hand-drawn window. It only exists while it is open.
+* **Control panel**: `src/ControlPanel.cs` is one hand-drawn window with a tab per spider. It only exists while it is open.
 * **Icon**: drawn by the same renderer: `DeskSpider.exe --make-icon assets\spider.ico`.
 
 ## License
