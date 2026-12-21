@@ -16,8 +16,12 @@ namespace DeskSpider
     {
         const float Pi = (float)Math.PI;
         readonly PetManager mgr;
-        public readonly bool IsMain;
+        public readonly SpiderLook Look;
         public Theme Theme;
+        public bool IsMain => mgr.Spiders.Count > 0 && mgr.Spiders[0] == this;
+        public float K => k;
+        /// <summary>Roughly how far from its centre the spider reaches, in screen pixels.</summary>
+        public float Radius => Theme.Reach * k;
         public readonly LayeredWindow Win;
         float k;
         int winSize;
@@ -51,7 +55,7 @@ namespace DeskSpider
 
         // feelings
         public float Hunger = 80, Energy = 90;
-        public string Name = "Spider";
+        public string Name { get => Look.Name; set => Look.Name = value; }
         float time;
 
         // mouse
@@ -59,11 +63,12 @@ namespace DeskSpider
         Point downPt;
         float grabX, grabY;
 
-        public Spider(PetManager mgr, bool isMain, Theme theme, float k)
+        public Spider(PetManager mgr, SpiderLook look, float k)
         {
             this.mgr = mgr;
-            IsMain = isMain;
-            Theme = theme;
+            Look = look;
+            Theme = look.Theme;
+            Hunger = look.Hunger; Energy = look.Energy;
             Win = new LayeredWindow(false);
             Win.MouseDown += OnMouseDown;
             Win.MouseMove += OnMouseMove;
@@ -117,10 +122,18 @@ namespace DeskSpider
         public void SetScale(float newK)
         {
             k = newK;
-            winSize = (int)Math.Ceiling(165 * k);
+            // room for the longest legs, plus the shadow and the stride
+            winSize = (int)Math.Ceiling(Math.Max(165, 2 * (Theme.Reach + 22)) * k);
             Win.EnsureSurface(winSize, winSize);
             ResetFeet();
             dirty = true;
+        }
+
+        /// <summary>Picks up a new species, colour or size from Look.</summary>
+        public void ApplyLook(float newK)
+        {
+            Theme = Look.Theme;
+            SetScale(newK);
         }
 
         public void SetVisible(bool v)
@@ -612,7 +625,7 @@ namespace DeskSpider
             {
                 palp = 0;
                 Hunger = Math.Min(100, Hunger + 45);
-                if (IsMain) mgr.S.FliesEaten++;
+                mgr.S.FliesEaten++;
                 if (MyWeb != null && MyWeb.Done && M.Len(MyWeb.HubScreen.X - X, MyWeb.HubScreen.Y - Y) < 200 * k)
                     GoTo(MyWeb.HubScreen, Goal.RestInWeb, 70);
                 else EnterIdle(4, 10);

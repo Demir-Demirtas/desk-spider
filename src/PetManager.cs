@@ -30,7 +30,6 @@ namespace DeskSpider
         bool userHidden, fullscreenHidden, menuOpen, quitting;
         float fsCheck, topCheck, saveTimer = 300, trayTimer, breakTimer, changeCheck, nearCheck;
 
-        static readonly string[] Names = { "Boris", "Pixel", "Noodle", "Fuzz", "Ziggy", "Pepper", "Shadow", "Sprinkle" };
         static readonly string[] BreakNotes =
         {
             "Time to stretch!",
@@ -59,8 +58,7 @@ namespace DeskSpider
             var p = Control.MousePosition;
             CursorX = p.X; CursorY = p.Y;
 
-            AddSpider(true);
-            for (int i = 0; i < S.Friends; i++) AddSpider(false);
+            foreach (var look in S.Spiders) AddSpider(look);
 
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             Desktop.ScreenChanged(); // prime
@@ -94,19 +92,29 @@ namespace DeskSpider
             panel.Present();
         }
 
-        public void SetScale(float value)
+        public void SetScale(Spider sp, float value)
         {
-            S.Scale = value;
+            if (sp == null) return;
+            sp.Look.Scale = value;
+            sp.ApplyLook(KOf(sp.Look));
             RefreshScreens();
-            foreach (var sp in Spiders) sp.SetScale(K);
             S.Save();
         }
 
-        public void SetSpecies(Theme th)
+        public void SetSpecies(Spider sp, string species)
         {
-            S.Species = th.Name;
-            var t = Main;
-            if (t != null) { t.Theme = th; t.SetScale(K); }
+            if (sp == null) return;
+            sp.Look.Species = species;
+            sp.ApplyLook(KOf(sp.Look));
+            RefreshScreens();
+            S.Save();
+        }
+
+        public void SetTint(Spider sp, string tint)
+        {
+            if (sp == null) return;
+            sp.Look.Tint = tint;
+            sp.ApplyLook(KOf(sp.Look));
             S.Save();
         }
 
@@ -126,24 +134,29 @@ namespace DeskSpider
             if (t.IsResting) t.WakeUp(); else t.Nap();
         }
 
-        public void AddFriend()
+        public Spider AddFriend()
         {
-            if (Spiders.Count >= MaxSpiders) return;
-            AddSpider(false);
-            S.Friends = Spiders.Count - 1;
+            if (Spiders.Count >= MaxSpiders) return null;
+            var look = Settings.RandomFriend(S.Spiders);
+            S.Spiders.Add(look);
+            var sp = AddSpider(look);
+            RefreshScreens();
+            S.Save();
+            return sp;
+        }
+
+        public void Rename(Spider sp, string name)
+        {
+            if (sp == null) return;
+            name = Settings.CleanName(name, "");
+            if (name.Length == 0) return;
+            sp.Name = name;
             S.Save();
         }
 
-        public void Rename(string name)
-        {
-            name = name.Trim();
-            if (name.Length == 0 || Main == null) return;
-            if (name.Length > 20) name = name.Substring(0, 20);
-            Main.Name = S.Name = name;
-            S.Save();
-        }
-
-        float K => S.Scale * dpi;
+        float KOf(SpiderLook look) => look.Scale * dpi;
+        /// <summary>Scale for things that aren't a spider (flies, notes): your first spider's size.</summary>
+        float K => KOf(S.Spiders.Count > 0 ? S.Spiders[0] : new SpiderLook());
         public float QuietSecondsBeforeWeb => S.QuietMinutes <= 0 ? float.MaxValue : S.QuietMinutes * 60f;
 
         // ------------------------------------------------------------------ screens
@@ -153,7 +166,9 @@ namespace DeskSpider
         {
             var all = Screen.AllScreens;
             monitors = all.Select(s => s.Bounds).ToArray();
-            int legs = (int)(38 * K);
+            float reach = 58 * K;
+            foreach (var sp in Spiders) reach = Math.Max(reach, sp.Radius);
+            int legs = (int)(reach * 0.65f);
             screens = all.Select(s =>
             {
                 var b = s.Bounds; var w = s.WorkingArea;
@@ -198,31 +213,30 @@ namespace DeskSpider
 
         // ------------------------------------------------------------------ spiders
 
-        void AddSpider(bool main)
+        Spider AddSpider(SpiderLook look)
         {
-            Theme theme;
-            if (main) theme = Theme.Get(S.Species);
-            else
-            {
-                var others = Theme.All.Where(t => t.Name != S.Species).ToArray();
-                theme = others[M.Rng.Next(others.Length)];
-            }
-            var sp = new Spider(this, main, theme, K);
-            if (main) { sp.Name = S.Name; sp.Hunger = S.Hunger; sp.Energy = S.Energy; }
-            else sp.Name = Names[M.Rng.Next(Names.Length)];
+            var sp = new Spider(this, look, KOf(look));
             if (userHidden || fullscreenHidden) sp.SetVisible(false);
             Spiders.Add(sp);
+            return sp;
         }
 
-        public void RemoveFriend()
+        /// <summary>Sends a spider away (there is always at least one left).</summary>
+        public void RemoveSpider(Spider sp)
         {
-            var f = Spiders.LastOrDefault(s => !s.IsMain);
-            if (f == null) return;
-            Spiders.Remove(f);
-            RemoveWeb(f.MyWeb);
-            f.Dispose();
-            S.Friends = Spiders.Count - 1;
+            if (sp == null || Spiders.Count <= 1 || !Spiders.Contains(sp)) return;
+            Spiders.Remove(sp);
+            S.Spiders.Remove(sp.Look);
+            RemoveWeb(sp.MyWeb);
+            sp.Dispose();
+            RefreshScreens();
             S.Save();
+        }
+
+        /// <summary>Copies how hungry and tired each spider is into the settings.</summary>
+        void SyncStats()
+        {
+            foreach (var sp in Spiders) { sp.Look.Hunger = sp.Hunger; sp.Look.Energy = sp.Energy; }
         }
 
         public Spider Main => Spiders.FirstOrDefault(s => s.IsMain);
@@ -306,15 +320,12 @@ namespace DeskSpider
             {
                 trayTimer = 2f;
                 var m = Main;
-                if (m != null)
-                {
-                    tray.Text = Trim(m.StatsLine, 63);
-                    S.Hunger = m.Hunger; S.Energy = m.Energy;
-                }
+                if (m != null) tray.Text = Trim(Spiders.Count == 1 ? m.StatsLine : $"Desk Spider: {Spiders.Count} spiders", 63);
+                SyncStats();
             }
 
             saveTimer -= dt;
-            if (saveTimer <= 0) { saveTimer = 300; S.Save(); }
+            if (saveTimer <= 0) { saveTimer = 300; SyncStats(); S.Save(); }
         }
 
         static string Trim(string s, int max) => s.Length <= max ? s : s.Substring(0, max - 1) + "…";
@@ -338,8 +349,11 @@ namespace DeskSpider
         /// <summary>Is there something of ours (other than webs) at this point?</summary>
         public bool CoveredByUs(float x, float y)
         {
-            float r = 64 * K;
-            foreach (var s in Spiders) if (Math.Abs(s.X - x) < r && Math.Abs(s.Y - y) < r) return true;
+            foreach (var s in Spiders)
+            {
+                float r = s.Radius * 1.1f;
+                if (Math.Abs(s.X - x) < r && Math.Abs(s.Y - y) < r) return true;
+            }
             if (Fly != null && Math.Abs(Fly.X - x) < 45 * K && Math.Abs(Fly.Y - y) < 45 * K) return true;
             if (sign != null && x > sign.Left0 - 5 && x < sign.Left0 + sign.W + 5 && y > sign.Top0 - 5 && y < sign.Top0 + sign.H + 5) return true;
             if (OverPanel(x, y)) return true;
@@ -378,7 +392,7 @@ namespace DeskSpider
                 .OrderBy(c => c >= 2 ? 1 : 0)
                 .ThenBy(c => M.Len((c == 1 || c == 3 ? wa.Right : wa.Left) - owner.X, (c >= 2 ? wa.Bottom : wa.Top) - owner.Y))
                 .First();
-            var web = new Web(wa, corner, K, owner);
+            var web = new Web(wa, corner, owner.K, owner);
             webs.Add(web);
             web.ShowWeb();
             if (userHidden || fullscreenHidden) web.Hide();
@@ -419,7 +433,7 @@ namespace DeskSpider
         // ------------------------------------------------------------------ menu
 
         ToolStripMenuItem statsItem, napItem, hideItem, removeFriendItem, addFriendItem, startupItem, fullscreenItem;
-        ToolStripMenuItem sizeMenu, lookMenu, breakMenu, webMenu;
+        ToolStripMenuItem sizeMenu, lookMenu, tintMenu, breakMenu, webMenu, renameItem;
         Spider menuTarget;
 
         public void ShowMenu(Control owner, Spider who)
@@ -447,7 +461,7 @@ namespace DeskSpider
             m.Items.Add(new ToolStripSeparator());
 
             addFriendItem = new ToolStripMenuItem("Add another spider", null, (s, e) => AddFriend());
-            removeFriendItem = new ToolStripMenuItem("Remove a spider", null, (s, e) => RemoveFriend());
+            removeFriendItem = new ToolStripMenuItem("Send this spider away", null, (s, e) => RemoveSpider(menuTarget ?? Spiders.LastOrDefault()));
             m.Items.Add(addFriendItem);
             m.Items.Add(removeFriendItem);
             m.Items.Add(new ToolStripSeparator());
@@ -456,7 +470,7 @@ namespace DeskSpider
             foreach (var (label, value) in Sizes)
             {
                 var item = new ToolStripMenuItem(label) { Tag = value };
-                item.Click += (s, e) => SetScale(value);
+                item.Click += (s, e) => SetScale(menuTarget ?? Main, value);
                 sizeMenu.DropDownItems.Add(item);
             }
             m.Items.Add(sizeMenu);
@@ -465,10 +479,19 @@ namespace DeskSpider
             foreach (var th in Theme.All)
             {
                 var item = new ToolStripMenuItem(th.Name) { Tag = th.Name };
-                item.Click += (s, e) => SetSpecies(th);
+                item.Click += (s, e) => SetSpecies(menuTarget ?? Main, th.Name);
                 lookMenu.DropDownItems.Add(item);
             }
             m.Items.Add(lookMenu);
+
+            tintMenu = new ToolStripMenuItem("Colour");
+            foreach (var tint in Theme.Tints)
+            {
+                var item = new ToolStripMenuItem(tint.Name) { Tag = tint.Name };
+                item.Click += (s, e) => SetTint(menuTarget ?? Main, tint.Name);
+                tintMenu.DropDownItems.Add(item);
+            }
+            m.Items.Add(tintMenu);
 
             webMenu = new ToolStripMenuItem("Build a web when left alone for");
             foreach (var (label, minutes) in QuietChoices)
@@ -493,7 +516,8 @@ namespace DeskSpider
             m.Items.Add(fullscreenItem);
             m.Items.Add(startupItem);
             m.Items.Add(new ToolStripMenuItem("Clear webs", null, (s, e) => ClearWebs()));
-            m.Items.Add(new ToolStripMenuItem("Rename your spider…", null, (s, e) => AskName()));
+            renameItem = new ToolStripMenuItem("Rename…", null, (s, e) => AskName(menuTarget ?? Main));
+            m.Items.Add(renameItem);
             m.Items.Add(new ToolStripSeparator());
 
             hideItem = new ToolStripMenuItem("Hide spiders", null, (s, e) => ToggleHidden());
@@ -509,26 +533,28 @@ namespace DeskSpider
         {
             var t = menuTarget ?? Main;
             statsItem.Text = t != null ? t.StatsLine : "Desk Spider";
-            if (t != null && t.IsMain && S.FliesEaten > 0) statsItem.Text += $" ({S.FliesEaten} flies caught)";
+            if (Spiders.Count == 1 && S.FliesEaten > 0) statsItem.Text += $" ({S.FliesEaten} flies caught)";
             napItem.Text = t != null && t.IsResting ? "Wake up" : "Rest";
             addFriendItem.Enabled = Spiders.Count < MaxSpiders;
             removeFriendItem.Enabled = Spiders.Count > 1;
+            removeFriendItem.Text = Spiders.Count > 1 && t != null ? $"Send {t.Name} away" : "Send this spider away";
+            renameItem.Text = t != null ? $"Rename {t.Name}…" : "Rename…";
             hideItem.Text = userHidden ? "Show spiders" : "Hide spiders";
             fullscreenItem.Checked = S.HideInFullscreen;
             startupItem.Checked = Settings.StartWithWindows;
-            foreach (ToolStripMenuItem i in sizeMenu.DropDownItems) i.Checked = Math.Abs((float)i.Tag - S.Scale) < 0.01f;
-            foreach (ToolStripMenuItem i in lookMenu.DropDownItems) i.Checked = (string)i.Tag == S.Species;
+            foreach (ToolStripMenuItem i in sizeMenu.DropDownItems) i.Checked = t != null && Math.Abs((float)i.Tag - t.Look.Scale) < 0.01f;
+            foreach (ToolStripMenuItem i in lookMenu.DropDownItems) i.Checked = t != null && (string)i.Tag == t.Look.Species;
+            foreach (ToolStripMenuItem i in tintMenu.DropDownItems) i.Checked = t != null && (string)i.Tag == t.Look.Tint;
             foreach (ToolStripMenuItem i in webMenu.DropDownItems) i.Checked = (int)i.Tag == S.QuietMinutes;
             foreach (var o in breakMenu.DropDownItems)
                 if (o is ToolStripMenuItem i && i.Tag is int min) i.Checked = min == S.BreakMinutes;
         }
 
-        void AskName()
+        void AskName(Spider sp)
         {
-            var main = Main;
-            if (main == null) return;
-            string name = Microsoft.VisualBasic.Interaction.InputBox("What should your spider be called?", "Desk Spider", main.Name);
-            Rename(name);
+            if (sp == null) return;
+            string name = Microsoft.VisualBasic.Interaction.InputBox("What should this spider be called?", "Desk Spider", sp.Name);
+            Rename(sp, name);
         }
 
         // ------------------------------------------------------------------ icon & shutdown
@@ -539,9 +565,7 @@ namespace DeskSpider
             quitting = true;
             panel?.Close();
             timer.Stop();
-            var m = Main;
-            if (m != null) { S.Hunger = m.Hunger; S.Energy = m.Energy; }
-            S.Friends = Spiders.Count - 1;
+            SyncStats();
             S.Save();
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             ClearWebs();

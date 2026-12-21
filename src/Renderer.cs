@@ -13,10 +13,9 @@ namespace DeskSpider
     internal static class Renderer
     {
         static readonly float[] HipAngle = { 30, 62, 100, 135 };
-        static readonly float[] FootAngle = { 37, 76, 111, 143 };
         static readonly float[] FootDist = { 44, 39, 32, 40 };
-        static readonly float[] L1 = { 20, 17, 15, 19 };
-        static readonly float[] L2 = { 26, 22, 19, 27 };
+        internal static readonly float[] L1 = { 20, 17, 15, 19 };
+        internal static readonly float[] L2 = { 26, 22, 19, 27 };
         const float CephX = 6f;
 
         public static int Side(int i) => i < 4 ? -1 : 1;
@@ -30,8 +29,8 @@ namespace DeskSpider
         /// <summary>Where a relaxed foot sits, in local units. tuck &lt; 1 pulls legs in (resting).</summary>
         public static PointF RestFootLocal(int i, Theme th, float tuck = 1f)
         {
-            int j = i & 3; float a = FootAngle[j] / M.Deg;
-            float d = FootDist[j] * th.LegScale * tuck;
+            int j = i & 3; float a = th.FootAngle[j] / M.Deg;
+            float d = FootDist[j] * th.LegScale * th.LegLen[j] * tuck;
             return new PointF((float)Math.Cos(a) * d, Side(i) * (float)Math.Sin(a) * d);
         }
 
@@ -80,7 +79,8 @@ namespace DeskSpider
             {
                 hips[i] = ToWorld(HipLocal(i, th), cx, cy, heading, k);
                 feet[i] = feetWin[i];
-                knees[i] = Knee(i, hips[i], ref feet[i], L1[i & 3] * ls * k, L2[i & 3] * ls * k);
+                float ll = ls * th.LegLen[i & 3] * k;
+                knees[i] = Knee(i, hips[i], ref feet[i], L1[i & 3] * ll, L2[i & 3] * ll);
             }
 
             // ---- shadow on the "glass" (light from the top-left)
@@ -203,7 +203,7 @@ namespace DeskSpider
                     g.FillPath(pg, path);
                 }
             }
-            if (th.Mark == Mark.Stripes || th.Mark == Mark.Chevrons)
+            if (th.Mark == Mark.Chevrons || th.Mark == Mark.Sapphire)
             {
                 th.StripePen.Width = 1.5f;
                 g.DrawLine(th.StripePen, CephX - cw * 0.75f, -ch * 0.38f, CephX + cw * 0.55f, -ch * 0.32f);
@@ -271,13 +271,6 @@ namespace DeskSpider
                         g.FillEllipse(b, ax - aw * 0.75f, s * ah * 0.3f - 0.7f, 1.4f, 1.4f);
                     }
                     break;
-                case Mark.Stripes:
-                    using (var dark = new SolidBrush(Color.FromArgb(150, th.MarkColor)))
-                    {
-                        g.FillEllipse(dark, ax - aw * 0.9f, -ah * 0.6f, aw * 1.6f, ah * 0.35f);
-                        g.FillEllipse(dark, ax - aw * 0.9f, ah * 0.25f, aw * 1.6f, ah * 0.35f);
-                    }
-                    break;
                 case Mark.Cross:
                     for (int i = 0; i < 5; i++) g.FillEllipse(b, ax - aw * 0.75f + i * aw * 0.33f - 0.8f, -0.8f, 1.6f, 1.6f);
                     for (int s = -1; s <= 1; s += 2)
@@ -289,6 +282,99 @@ namespace DeskSpider
                     {
                         g.DrawArc(dark, ax - aw * 0.95f, -ah * 0.9f, aw * 1.6f, ah * 1.8f, 120, 120);
                     }
+                    break;
+                case Mark.Peacock:
+                    // the fan: rings of orange and red over iridescent blue, with a pale fringe at the back
+                    using (var clip = new GraphicsPath())
+                    {
+                        clip.AddEllipse(ax - aw, -ah, aw * 2, ah * 2);
+                        var st = g.Save();
+                        g.SetClip(clip, CombineMode.Intersect);
+                        float fx = ax + aw * 1.05f;
+                        using (var red = new Pen(Color.FromArgb(235, 214, 40, 30), 1.5f))
+                        for (int i = 0; i < 4; i++)
+                        {
+                            float r = aw * (0.55f + i * 0.42f);
+                            th.MarkPen.Width = 1.5f;
+                            g.DrawEllipse(i % 2 == 0 ? th.MarkPen : red, fx - r, -r * 0.95f, r * 2, r * 1.9f);
+                        }
+                        g.FillEllipse(b, ax + aw * 0.25f, -1.1f, aw * 0.8f, 2.2f);
+                        g.Restore(st);
+                    }
+                    using (var fringe = new Pen(Color.FromArgb(200, 240, 236, 226), 0.9f))
+                        g.DrawArc(fringe, ax - aw, -ah, aw * 2, ah * 2, 115, 130);
+                    break;
+                case Mark.Mirror:
+                    // silver plates that catch the light
+                    using (var plate = new SolidBrush(Color.FromArgb(235, th.MarkColor)))
+                    using (var seam = new Pen(Color.FromArgb(140, 70, 78, 90), 0.5f))
+                    using (var shine = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
+                    {
+                        float[,] spots = { { -0.6f, 0 }, { -0.25f, -0.45f }, { -0.25f, 0.45f }, { 0.1f, 0 }, { 0.42f, -0.42f }, { 0.42f, 0.42f }, { -0.62f, -0.55f }, { -0.62f, 0.55f }, { 0.65f, 0 } };
+                        for (int i = 0; i < spots.GetLength(0); i++)
+                        {
+                            float x = ax + spots[i, 0] * aw, y = spots[i, 1] * ah, rw = aw * 0.3f, rh = ah * 0.28f;
+                            g.FillEllipse(plate, x - rw, y - rh, rw * 2, rh * 2);
+                            g.DrawEllipse(seam, x - rw, y - rh, rw * 2, rh * 2);
+                            g.FillEllipse(shine, x - rw * 0.2f, y - rh * 0.65f, rw * 0.7f, rh * 0.45f);
+                        }
+                    }
+                    break;
+                case Mark.Spiny:
+                    // six red spines around a hard, wide shell, and dark pits in rows
+                    using (var tip = new SolidBrush(Color.FromArgb(255, 40, 16, 14)))
+                    {
+                        float[,] spines = { { 0.05f, 1.0f, 0f, 1f }, { 0.55f, 0.78f, 0.45f, 0.9f }, { -0.62f, 0.62f, -0.6f, 0.8f } };
+                        for (int i = 0; i < 3; i++)
+                            for (int s = -1; s <= 1; s += 2)
+                            {
+                                float bx = ax + spines[i, 0] * aw, by = s * spines[i, 1] * ah;
+                                float dx = spines[i, 2], dy = s * spines[i, 3], dl = M.Len(dx, dy);
+                                dx /= dl; dy /= dl;
+                                float len = i == 0 ? 6f : 4.6f, half = 1.7f;
+                                var tri = new[] { new PointF(bx - dy * half, by + dx * half), new PointF(bx + dx * len, by + dy * len), new PointF(bx + dy * half, by - dx * half) };
+                                g.FillPolygon(b, tri);
+                                g.FillEllipse(tip, bx + dx * len - 0.6f, by + dy * len - 0.6f, 1.2f, 1.2f);
+                            }
+                        for (int i = -2; i <= 2; i++)
+                        {
+                            g.FillEllipse(tip, ax - aw * 0.35f - 0.6f, i * ah * 0.3f - 0.6f, 1.2f, 1.2f);
+                            if (i != 0) g.FillEllipse(tip, ax + aw * 0.3f - 0.5f, i * ah * 0.32f - 0.5f, 1f, 1f);
+                        }
+                    }
+                    break;
+                case Mark.Smiley:
+                    // the famous red "happy face"
+                    g.FillEllipse(b, ax + aw * 0.28f - 1.6f, -ah * 0.4f - 1.4f, 3.2f, 2.8f);
+                    g.FillEllipse(b, ax + aw * 0.28f - 1.6f, ah * 0.4f - 1.4f, 3.2f, 2.8f);
+                    th.MarkPen.Width = 1.4f;
+                    g.DrawArc(th.MarkPen, ax - aw * 0.55f, -ah * 0.6f, aw * 1.1f, ah * 1.2f, 125, 110);
+                    using (var cheek = new SolidBrush(Color.FromArgb(90, th.MarkColor)))
+                        g.FillEllipse(cheek, ax - aw * 0.9f, -1.5f, 3f, 3f);
+                    break;
+                case Mark.Sapphire:
+                    th.MarkPen.Width = 0.9f;
+                    using (var dark = new SolidBrush(Color.FromArgb(150, Theme.Darken(th.Abdomen, 0.5f))))
+                        g.FillEllipse(dark, ax - aw * 0.85f, -ah * 0.2f, aw * 1.7f, ah * 0.4f);
+                    for (int i = 0; i < 5; i++)
+                    {
+                        float x = ax - aw * 0.7f + i * aw * 0.34f, w = ah * (0.75f - Math.Abs(i - 2) * 0.08f);
+                        g.DrawLine(th.MarkPen, x, -ah * 0.25f, x - 1.4f, -w);
+                        g.DrawLine(th.MarkPen, x, ah * 0.25f, x - 1.4f, w);
+                    }
+                    break;
+                case Mark.Saddle:
+                    using (var dark = new SolidBrush(Color.FromArgb(130, th.MarkColor)))
+                    {
+                        g.FillEllipse(dark, ax - aw * 0.55f, -ah * 0.45f, aw * 1.2f, ah * 0.9f);
+                        g.FillEllipse(dark, ax - aw * 0.85f, -ah * 0.25f, aw * 0.5f, ah * 0.5f);
+                    }
+                    break;
+                case Mark.Crab:
+                    th.MarkPen.Width = 1.6f;
+                    g.DrawArc(th.MarkPen, ax - aw * 0.85f, -ah * 0.85f, aw * 1.7f, ah * 1.7f, 200, 120);
+                    g.DrawArc(th.MarkPen, ax - aw * 0.85f, -ah * 0.85f, aw * 1.7f, ah * 1.7f, 40, 120);
+                    for (int s = -1; s <= 1; s += 2) g.FillEllipse(b, ax - aw * 0.3f - 0.7f, s * ah * 0.25f - 0.7f, 1.4f, 1.4f);
                     break;
             }
         }
