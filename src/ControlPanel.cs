@@ -171,12 +171,13 @@ namespace DeskSpider
             // ---- a spider's tab: left, the spider
             int t = SpiderTab;
             renameItem = Button(t, 202, TopY + 200, 74, 28, () => "Rename", BeginRename);
-            Button(t, 24, ButtonY, 122, 34, () => "Release a fly", () => mgr.SpawnFly(Picked), () => mgr.Fly == null && !mgr.Hidden);
-            Button(t, 154, ButtonY, 122, 34, () => "Spin a web", () => Picked?.RequestWeb(), () => !mgr.Hidden && Picked != null && !Picked.Starving);
-            Button(t, 24, ButtonY + 42, 122, 34, () => Picked != null && Picked.IsResting ? "Wake up" : "Rest", () => mgr.ToggleRest(Picked), () => !mgr.Hidden && Picked != null && !Picked.Starving);
-            Button(t, 154, ButtonY + 42, 122, 34, () => "Send away", () => { EndRename(false); mgr.RemoveSpider(Picked); ShowSpider(Picked); },
+            PreyButton(0, "Surprise", null);
+            for (int i = 0; i < PreyInfo.Choices.Length; i++) PreyButton(i + 1, PreyInfo.Choices[i].Label, PreyInfo.Choices[i].Kind);
+            Button(t, 24, ButtonY + 58, 80, 34, () => "Spin a web", () => Picked?.RequestWeb(), () => !mgr.Hidden && Picked != null && !Picked.Starving);
+            Button(t, 110, ButtonY + 58, 80, 34, () => Picked != null && Picked.IsResting ? "Wake up" : "Rest", () => mgr.ToggleRest(Picked), () => !mgr.Hidden && Picked != null && !Picked.Starving);
+            Button(t, 196, ButtonY + 58, 80, 34, () => "Send away", () => { EndRename(false); mgr.RemoveSpider(Picked); ShowSpider(Picked); },
                 () => mgr.Spiders.Count > 1, "Send this spider away");
-            BroomButton(t, ButtonY + 84);
+            BroomButton(t, ButtonY + 100);
 
             // right: how it looks
             for (int i = 0; i < Theme.All.Length; i++)
@@ -217,6 +218,9 @@ namespace DeskSpider
             Button(AnyTab, RX + RW - 246, H - 50, 130, 34, () => mgr.UserHidden ? "Show spiders" : "Hide spiders", mgr.ToggleHidden);
             Button(AnyTab, RX + RW - 108, H - 50, 108, 34, () => "Quit", () => BeginInvoke(new Action(mgr.Quit)));
         }
+
+        void PreyButton(int n, string label, PreyKind? kind) =>
+            Button(SpiderTab, 24 + n * 64, ButtonY + 16, 60, 34, () => label, () => mgr.SpawnPrey(Picked, kind), () => mgr.Prey == null && !mgr.Hidden, "Release prey: " + label);
 
         void BroomButton(int onTab, float y) =>
             Button(onTab, 24, y, 252, 34, () => mgr.Sweeping ? "Put the broom away" : "Sweep up remains", mgr.ToggleBroom, () => mgr.HasRemains && !mgr.Hidden);
@@ -476,7 +480,7 @@ namespace DeskSpider
                 using (var silk = new Pen(Color.FromArgb(95, 240, 242, 248), 1f))
                     PaintWeb(g, silk, PreviewR.Right - 34, PreviewR.Top + 30, 190, 0.2);
                 var m = Picked;
-                Renderer.Draw(g, px, py, ph, pk, shown, legs.Feet, m != null && m.Mode == Mode.Eat);
+                Renderer.Draw(g, px, py, ph, pk, shown, legs.Feet, m != null && m.HasMouthful);
             }
             g.Restore(st);
         }
@@ -512,6 +516,7 @@ namespace DeskSpider
             Bar(g, "Fed", m.Hunger, TopY + 254);
             Bar(g, "Energy", m.Energy, TopY + 278);
             Bar(g, "Strength", m.Theme.Strength * 10, TopY + 302, $"{m.Theme.Strength}/10");
+            Say(g, "Release prey", small, Dim, new RectangleF(24, ButtonY - 6, 250, 18), Near);
         }
 
         void PaintTotals(Graphics g)
@@ -519,7 +524,7 @@ namespace DeskSpider
             int n = mgr.Spiders.Count;
             Say(g, n == 1 ? "1 spider on your screen" : $"{n} spiders on your screen", nameFont, Silk, new RectangleF(21, TopY + 196, 255, 34), Near);
             Say(g, "Each spider has its own tab above.", small, Dim, new RectangleF(24, TopY + 229, 250, 20), Near);
-            Say(g, "Flies caught", body, Silk, new RectangleF(24, TopY + 256, 120, 20), Near);
+            Say(g, "Prey eaten", body, Silk, new RectangleF(24, TopY + 256, 120, 20), Near);
             Say(g, mgr.S.FliesEaten.ToString(), strong, Silk, new RectangleF(196, TopY + 256, 80, 20), Far);
         }
 

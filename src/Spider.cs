@@ -4,13 +4,14 @@ using System.Windows.Forms;
 
 namespace DeskSpider
 {
-    internal enum Mode { Idle, Walk, Flee, Hunt, HuntCursor, Eat, Spin, Rest, Held, Starve, Attack, Defend, Fight, EatSpider }
-    internal enum Goal { None, Spin, RestInWeb, EatStuckFly, Starve }
+    internal enum Mode { Idle, Walk, Flee, Hunt, HuntCursor, Eat, Spin, Rest, Held, Starve, Attack, Defend, Fight, EatSpider, Wrap, Haul }
+    internal enum Goal { None, Spin, RestInWeb, EatStuckPrey, Starve, Larder }
 
     /// <summary>
     /// One spider seen from above, crawling around on the screen. Behaviour is modelled on
     /// real spiders: long motionless pauses, short bursts of movement, bolting from sudden
-    /// movement, stalking prey (and the mouse cursor), and building an orb web to rest in when left alone.
+    /// movement, stalking prey (and the mouse cursor), building an orb web to rest in when left alone,
+    /// and keeping what it can't eat yet in that web, wrapped in silk.
     /// </summary>
     internal sealed class Spider : IDisposable
     {
@@ -61,6 +62,15 @@ namespace DeskSpider
         Spider foe;
         Corpse meal;
 
+        // prey in its jaws, and silk work
+        /// <summary>From here on it eats from its larder.</summary>
+        public const float HungryAt = 60;
+        const float EatRate = 5; // percent a second
+        PreyInfo bite;
+        float biteFood;
+        Bundle work; // what it is wrapping, dragging, eating from or on its way to
+        float wrapDir = 1;
+
         // feelings
         public float Hunger = 80, Energy = 90;
         public string Name { get => Look.Name; set => Look.Name = value; }
@@ -108,6 +118,7 @@ namespace DeskSpider
         public bool IsResting => Mode == Mode.Rest;
         /// <summary>So hungry that it no longer moves until there is food.</summary>
         public bool Starving => Hunger <= 0;
+        public bool Hungry => Hunger < HungryAt;
         public bool Raging => mgr.S.Violence && !Starving && Hunger < RageAt && warnedAt >= 0 && time - warnedAt > WarningTime;
         public bool NeedsWarning => mgr.S.Violence && !Starving && Hunger < WarnAt && warnedAt < 0;
         public void Warned() => warnedAt = time;
@@ -126,18 +137,23 @@ namespace DeskSpider
                     case Mode.Defend: return "Defending itself";
                     case Mode.Fight: return "Fighting " + (foe?.Name ?? "a spider");
                     case Mode.EatSpider: return "Eating " + (meal?.PetName ?? "a spider");
-                    case Mode.Walk: return goal == Goal.Starve ? "Starving, looking for a place to rest" : Raging ? "Furious with hunger" : goal == Goal.Spin ? "Going to its web" : goal == Goal.RestInWeb ? "Going home to its web" : goal == Goal.EatStuckFly ? "Going to get a trapped fly" : "Wandering around";
+                    case Mode.Walk: return goal == Goal.Starve ? "Starving, looking for a place to rest" : Raging ? "Furious with hunger" : goal == Goal.Spin ? "Going to its web" : goal == Goal.RestInWeb ? "Going home to its web" : goal == Goal.EatStuckPrey ? "Going to get trapped prey" : goal == Goal.Larder ? "Going to its wrapped prey" : "Wandering around";
                     case Mode.Flee: return "Running away";
-                    case Mode.Hunt: return "Stalking a fly";
+                    case Mode.Hunt: return "Stalking " + (mgr.Prey?.Info.Name ?? "prey");
                     case Mode.HuntCursor: return "Stalking your cursor";
-                    case Mode.Eat: return "Eating a fly";
+                    case Mode.Eat: return "Eating " + (work?.Contents ?? bite?.Name ?? "prey");
+                    case Mode.Wrap: return "Wrapping " + (work?.Contents ?? "prey") + " in silk";
+                    case Mode.Haul: return "Dragging " + (work?.Contents ?? "prey") + " to its web";
                     case Mode.Spin: return "Spinning a web";
-                    case Mode.Rest: return inWeb ? "Resting in its web" : "Resting";
+                    case Mode.Rest: return !inWeb ? "Resting" : MyWeb != null && MyWeb.Larder.Count > 0 ? $"Resting in its web, {MyWeb.Larder.Count} wrapped up" : "Resting in its web";
                     case Mode.Held: return "Being carried";
                     default: return Raging ? "Furious with hunger" : "Sitting still";
                 }
             }
         }
+
+        /// <summary>Holding prey in its jaws.</summary>
+        public bool HasMouthful => Mode == Mode.Eat && work == null;
 
         public void SetScale(float newK)
         {
@@ -244,6 +260,8 @@ namespace DeskSpider
                 case Mode.Hunt: UpdateHunt(dt); break;
                 case Mode.HuntCursor: UpdateHuntCursor(dt); break;
                 case Mode.Eat: UpdateEat(dt); break;
+                case Mode.Wrap: UpdateWrap(dt); break;
+                case Mode.Haul: UpdateHaul(dt); break;
                 case Mode.Spin: UpdateSpin(dt); break;
                 case Mode.Rest: UpdateRest(dt); break;
                 case Mode.Held: UpdateHeld(); break;
@@ -264,7 +282,7 @@ namespace DeskSpider
             tuck = M.Approach(tuck, tuckTarget, dt * 0.6f);
             shadowLift = M.Approach(shadowLift, Mode == Mode.Held ? 4f : 1f, dt * 12f);
             bool feetMoving = UpdateFeet(dt) | RaiseFrontLegs();
-            if (X != px || Y != py || Heading != ph || feetMoving || Mode == Mode.Eat || Mode == Mode.EatSpider || grabT > 0 || Mode == Mode.Held
+            if (X != px || Y != py || Heading != ph || feetMoving || Mode == Mode.Eat || Mode == Mode.EatSpider || Mode == Mode.Wrap || Mode == Mode.Haul || grabT > 0 || Mode == Mode.Held
                 || Math.Abs(tuck - tuckTarget) > 0.001f || Math.Abs(shadowLift - 1f) > 0.01f)
                 dirty = true;
 
@@ -346,15 +364,17 @@ namespace DeskSpider
 
         // ------------------------------------------------------------------ starving
 
-        /// <summary>At 0% it goes to its web, or to a corner without one, and stays there until there is a fly.</summary>
+        /// <summary>At 0% it goes to its web, or to a corner without one, and stays there until there is food.</summary>
         void LieDownOrEat()
         {
-            if (Mode == Mode.Held || Mode == Mode.Eat || Mode == Mode.EatSpider || Mode == Mode.Fight || Mode == Mode.Defend) return;
-            var f = mgr.FlyFor(this);
+            if (Mode == Mode.Held || Mode == Mode.Eat || Mode == Mode.EatSpider || Mode == Mode.Fight || Mode == Mode.Defend || Mode == Mode.Wrap) return;
+            if (Mode == Mode.Walk && goal == Goal.Larder) return;
+            if (TendLarder(false)) return;
+            var f = mgr.PreyFor(this);
             if (f != null && !f.Escaping)
             {
                 if (!f.Stuck) { if (Mode != Mode.Hunt) { inWeb = false; SetMode(Mode.Hunt); } }
-                else if (Mode != Mode.Walk || goal != Goal.EatStuckFly) GoTo(new PointF(f.X, f.Y), Goal.EatStuckFly, 90);
+                else if (Mode != Mode.Walk || goal != Goal.EatStuckPrey) GoToStuck(f, 90);
                 return;
             }
             if (Mode == Mode.Starve || (Mode == Mode.Walk && goal == Goal.Starve)) return;
@@ -376,26 +396,27 @@ namespace DeskSpider
             tuckTarget = 0.72f;
         }
 
-        /// <summary>A fly was let out for this spider: get up for it if it is hungry.</summary>
+        /// <summary>Prey was let out for this spider: get up for it if it is hungry.</summary>
         public void NoticeFood()
         {
-            if ((Mode == Mode.Rest || Mode == Mode.Spin) && Hunger < 60) { inWeb = false; SetMode(Mode.Hunt); }
+            if ((Mode == Mode.Rest || Mode == Mode.Spin) && Hungry) { inWeb = false; SetMode(Mode.Hunt); }
         }
 
         // ------------------------------------------------------------------ violence
 
-        /// <summary>Raging with hunger it drops what it is doing for a fly or a spider that isn't stronger than itself.</summary>
+        /// <summary>Raging with hunger it drops what it is doing for prey or a spider that isn't stronger than itself.</summary>
         void LookForVictims(float dt)
         {
             if (Mode == Mode.Rest || Mode == Mode.Spin) { inWeb = false; EnterIdle(0.2f, 0.6f); }
             preyCheck -= dt;
             if (preyCheck > 0 || (Mode != Mode.Idle && Mode != Mode.Walk && Mode != Mode.HuntCursor)) return;
             preyCheck = 0.5f;
-            if (Mode == Mode.Walk && goal == Goal.EatStuckFly) return;
-            var f = mgr.FlyFor(this);
+            if (Mode == Mode.Walk && (goal == Goal.EatStuckPrey || goal == Goal.Larder)) return;
+            if (TendLarder(false)) return;
+            var f = mgr.PreyFor(this);
             if (f != null && !f.Escaping)
             {
-                if (f.Stuck) GoTo(new PointF(f.X, f.Y), Goal.EatStuckFly, 160); else SetMode(Mode.Hunt);
+                if (f.Stuck) GoToStuck(f, 160); else SetMode(Mode.Hunt);
                 return;
             }
             if (attackCooldown > 0) return;
@@ -479,10 +500,13 @@ namespace DeskSpider
             if (d > reach && modeTime < 6) { MoveToward(meal.X, meal.Y, 70 * k, 6, dt); return; }
             palp = (float)Math.Sin(time * 9) * 0.6f;
             if (M.Chance(dt * 0.8f)) Heading = Wrap(Heading + M.Rnd(-0.2f, 0.2f));
-            float bite = Math.Min(5 * dt, 100 - Hunger);
-            Hunger += bite;
-            meal.Bite(bite / 100);
-            if (Hunger >= 99.9f || !meal.HasMeat) { meal = null; EnterIdle(4, 10); }
+            float amount = Math.Min(EatRate * dt, 100 - Hunger);
+            Hunger += amount;
+            meal.Bite(amount / 100);
+            if (Hunger < 99.9f && meal.HasMeat) return;
+            // full: the rest is for later
+            if (meal.Eaten < 0.9f && mgr.CanStore(this)) StartWrap(mgr.WrapCorpse(this, meal));
+            else { meal = null; EnterIdle(4, 10); }
         }
 
         /// <summary>The front legs go up as a threat, before and during a fight.</summary>
@@ -506,6 +530,7 @@ namespace DeskSpider
             modeTime = 0;
             if (m != Mode.Attack && m != Mode.Defend && m != Mode.Fight) foe = null;
             if (m != Mode.EatSpider) meal = null;
+            work = null; // whoever needs it sets it again
             if (m != Mode.Rest) tuckTarget = 1f;
             lungeT = aimT = grabT = palp = 0;
             backingOff = false;
@@ -554,11 +579,12 @@ namespace DeskSpider
                 else { Wander(); cruise = M.Rnd(130, 190) * k; }
                 return;
             }
-            var fly = mgr.FlyFor(this);
-            if (fly != null && !fly.Escaping)
+            if (TendLarder(true)) return;
+            var prey = mgr.PreyFor(this);
+            if (prey != null && !prey.Escaping)
             {
-                if (fly.Stuck) { GoTo(new PointF(fly.X, fly.Y), Goal.EatStuckFly, 140); return; }
-                if (Hunger < 95 && M.Len(fly.X - X, fly.Y - Y) < 700 * k) { SetMode(Mode.Hunt); return; }
+                if (prey.Stuck) { GoToStuck(prey, 140); return; }
+                if (Hunger < 95 && M.Len(prey.X - X, prey.Y - Y) < 700 * k) { SetMode(Mode.Hunt); return; }
             }
 
             if (CanHuntCursor() && M.Chance(0.6f)) { StartCursorHunt(); return; }
@@ -666,11 +692,21 @@ namespace DeskSpider
                     if (MyWeb != null) { StartRest(true); return; }
                     break;
                 case Goal.Starve: StartStarving(); return;
-                case Goal.EatStuckFly:
-                    var f = mgr.Fly;
-                    if (f != null && f.Stuck && M.Len(f.X - X, f.Y - Y) < 14 * k) { mgr.CatchFly(); StartEat(); return; }
-                    if (f != null && f.Stuck) { GoTo(new PointF(f.X, f.Y), Goal.EatStuckFly, 140); return; }
-                    break;
+                case Goal.EatStuckPrey:
+                    var f = mgr.PreyFor(this);
+                    if (f == null || !f.Stuck) break;
+                    if (M.Len(f.X - X, f.Y - Y) > 28 * k) GoToStuck(f, 140);
+                    else if (f.StuckIn == MyWeb) StartWrap(mgr.WrapPrey(this));
+                    else Catch(f); // in someone else's web: grab it and eat
+                    return;
+                case Goal.Larder:
+                    var b = work;
+                    if (b == null || b.IsDisposed) break;
+                    if (b.Unfinished) StartWrap(b);
+                    else if (Hungry) { SetMode(Mode.Eat); work = b; }
+                    else if (b.In == null && MyWeb != null && MyWeb.Done && MyWeb.HasRoom) StartHaul(b);
+                    else break;
+                    return;
             }
             goal = Goal.None;
             EnterIdle(3, 12);
@@ -678,7 +714,7 @@ namespace DeskSpider
 
         void UpdateHunt(float dt)
         {
-            var f = mgr.FlyFor(this);
+            var f = mgr.PreyFor(this);
             if (f == null || f.Escaping || f.Stuck) { EnterIdle(1, 3); return; }
             float dx = f.X - X, dy = f.Y - Y, d = M.Len(dx, dy);
 
@@ -686,7 +722,7 @@ namespace DeskSpider
             {
                 lungeT -= dt;
                 MoveToward(f.X, f.Y, 700 * k, 25, dt);
-                if (M.Len(f.X - X, f.Y - Y) < 10 * k) { mgr.CatchFly(); StartEat(); return; }
+                if (M.Len(f.X - X, f.Y - Y) < 10 * k) { Catch(f); return; }
                 if (lungeT <= 0) { f.Spook(); EnterIdle(1, 3); }
                 return;
             }
@@ -806,24 +842,148 @@ namespace DeskSpider
             backingOff = true;
         }
 
-        void StartEat()        {
+        // ------------------------------------------------------------------ eating
+
+        void Catch(Prey p)
+        {
+            bite = p.Info;
+            biteFood = bite.Food;
+            mgr.CatchPrey();
             SetMode(Mode.Eat);
-            modeDuration = M.Rnd(8, 14);
         }
 
         void UpdateEat(float dt)
         {
             palp = (float)Math.Sin(time * 9) * 0.6f;
-            if (M.Chance(dt * 0.6f)) Heading = Wrap(Heading + M.Rnd(-0.25f, 0.25f));
-            if (modeTime > modeDuration)
+            var b = work;
+            if (b != null)
             {
-                palp = 0;
-                Hunger = Math.Min(100, Hunger + 45);
-                mgr.S.FliesEaten++;
-                if (MyWeb != null && MyWeb.Done && M.Len(MyWeb.HubScreen.X - X, MyWeb.HubScreen.Y - Y) < 200 * k)
-                    GoTo(MyWeb.HubScreen, Goal.RestInWeb, 70);
-                else EnterIdle(4, 10);
+                // at something wrapped: turn to it and suck it empty
+                if (b.IsDisposed) { EnterIdle(1, 3); return; }
+                float diff = Wrap((float)Math.Atan2(b.Y - Y, b.X - X) - Heading);
+                Heading = Wrap(Heading + M.Clamp(diff, -4 * dt, 4 * dt));
             }
+            else if (M.Chance(dt * 0.6f)) Heading = Wrap(Heading + M.Rnd(-0.25f, 0.25f));
+
+            float left = b?.Food ?? biteFood, amount = Math.Min(EatRate * dt, left);
+            Hunger = Math.Min(100, Hunger + amount);
+            left -= amount;
+            if (b != null) b.Eat(amount); else biteFood = left;
+
+            // a small rest is finished anyway; a big one is for later
+            if (Hunger >= 99.9f && left > 10 && (b != null || (bite.Big && mgr.CanStore(this))))
+            {
+                if (b != null) { AfterWork(); return; }
+                float reach = 19 * k;
+                StartWrap(mgr.WrapLeftovers(this, bite, left, X + (float)Math.Cos(Heading) * reach, Y + (float)Math.Sin(Heading) * reach));
+                return;
+            }
+            if (left > 0.01f && Hunger < 99.9f) return;
+            palp = 0;
+            mgr.S.FliesEaten++;
+            if (b != null ? b.Golden : bite.Kind == PreyKind.GoldenFly) Energy = 100;
+            if (b != null) mgr.RemoveBundle(b);
+            AfterWork();
+        }
+
+        // ------------------------------------------------------------------ silk and the larder
+
+        /// <summary>
+        /// Looks after what it has wrapped: finishes what it was disturbed at, eats when it is hungry and, with chores,
+        /// brings the rest to its web (it makes one if it has none). Returns false if there is nothing to do.
+        /// </summary>
+        bool TendLarder(bool chores)
+        {
+            Bundle unfinished = null, food = null, loose = null;
+            float nearest = float.MaxValue;
+            foreach (var b in mgr.Bundles)
+            {
+                if (b.Keeper != this) continue;
+                if (b.Unfinished) { unfinished = b; continue; }
+                if (b.In == null) loose = b;
+                float d = M.Len(b.X - X, b.Y - Y);
+                if (d < nearest) { nearest = d; food = b; }
+            }
+            var next = unfinished ?? (Hungry ? food : null);
+            if (next == null && chores && loose != null)
+            {
+                if (MyWeb == null) MyWeb = mgr.CreateWeb(this);
+                if (MyWeb != null && !MyWeb.Done) { GoTo(MyWeb.BuildPointScreen, Goal.Spin, 110); return true; }
+                if (MyWeb != null && MyWeb.HasRoom) next = loose;
+            }
+            if (next == null) return false;
+            GoTo(Beside(next.X, next.Y, 14 * k + next.Extent * 0.7f), Goal.Larder, Starving ? 60 : Raging ? 160 : 100);
+            work = next;
+            return true;
+        }
+
+        void GoToStuck(Prey p, float speed) => GoTo(Beside(p.X, p.Y, 20 * k), Goal.EatStuckPrey, speed);
+
+        /// <summary>The nearest place from where it can reach something with its jaws.</summary>
+        PointF Beside(float x, float y, float reach)
+        {
+            float dx = X - x, dy = Y - y, d = M.Len(dx, dy);
+            if (d <= reach) return new PointF(X, Y);
+            return new PointF(x + dx / d * reach, y + dy / d * reach);
+        }
+
+        void StartWrap(Bundle b)
+        {
+            inWeb = false; goal = Goal.None;
+            SetMode(Mode.Wrap);
+            work = b;
+            wrapDir = M.Chance(0.5f) ? 1 : -1;
+        }
+
+        /// <summary>Walks around it, tail inwards, and winds silk around it.</summary>
+        void UpdateWrap(float dt)
+        {
+            var b = work;
+            if (b == null || b.IsDisposed) { EnterIdle(1, 3); return; }
+            float dx = X - b.X, dy = Y - b.Y, d = M.Len(dx, dy), r = 22 * k + b.Extent * 0.7f;
+            float a = d < 1 ? Heading + Pi : (float)Math.Atan2(dy, dx);
+            if (M.Chance(dt * 0.12f)) wrapDir = -wrapDir;
+            a += wrapDir * 1.5f * dt;
+            float wx = b.X + (float)Math.Cos(a) * r - X, wy = b.Y + (float)Math.Sin(a) * r - Y, w = M.Len(wx, wy), move = Math.Min(w, 90 * k * dt);
+            if (w > 0.01f) { X += wx / w * move; Y += wy / w * move; }
+            float diff = Wrap(a + wrapDir * (Pi / 2 - 0.55f) - Heading);
+            Heading = Wrap(Heading + M.Clamp(diff, -6 * dt, 6 * dt));
+            if (M.Len(X - b.X, Y - b.Y) > r + 12 * k && modeTime < 4) return; // still walking up to it
+            if (b.Wrap(dt)) AfterWork();
+        }
+
+        void StartHaul(Bundle b)
+        {
+            SetMode(Mode.Haul);
+            work = b;
+            var spot = MyWeb.FreeSpot();
+            // walk on a little past the spot, so that what it drags ends up there
+            float dx = spot.X - X, dy = spot.Y - Y, d = Math.Max(1, M.Len(dx, dy)), leash = Leash(b);
+            tx = spot.X + dx / d * leash; ty = spot.Y + dy / d * leash;
+            haulTo = spot;
+        }
+
+        PointF haulTo;
+        float Leash(Bundle b) => (Theme.AbdW * 2 + 8) * k + b.Extent;
+
+        void UpdateHaul(float dt)
+        {
+            var b = work;
+            if (b == null || b.IsDisposed || MyWeb == null || !MyWeb.HasRoom || modeTime > 120) { EnterIdle(1, 3); return; }
+            bool there = MoveToward(tx, ty, 65 * k, 5, dt);
+            b.Drag(X, Y, Leash(b));
+            if (!there && M.Len(b.X - haulTo.X, b.Y - haulTo.Y) > 4 * k) return;
+            b.HangIn(MyWeb, haulTo);
+            StartWrap(b); // tie it down
+        }
+
+        /// <summary>Done eating or wrapping: on to the next bit of work, home, or just a rest.</summary>
+        void AfterWork()
+        {
+            if (TendLarder(!Raging && !Starving)) return;
+            if (MyWeb != null && MyWeb.Done && !Raging && M.Len(MyWeb.HubScreen.X - X, MyWeb.HubScreen.Y - Y) < 200 * k)
+                GoTo(MyWeb.HubScreen, Goal.RestInWeb, 70);
+            else EnterIdle(4, 10);
         }
 
         void UpdateSpin(float dt)
@@ -850,12 +1010,14 @@ namespace DeskSpider
                 // orb weavers wait at the hub head-down
                 float diff = Wrap(Pi / 2 - Heading);
                 if (Math.Abs(diff) > 0.02f) Heading = Wrap(Heading + M.Clamp(diff, -1.5f * dt, 1.5f * dt));
-                var f = mgr.FlyFor(this);
-                if (f != null && f.Stuck) { GoTo(new PointF(f.X, f.Y), Goal.EatStuckFly, 160); return; }
+                if (TendLarder(true)) return;
+                var f = mgr.PreyFor(this);
+                if (f != null && f.Stuck) { GoToStuck(f, 160); return; }
                 // when you are back and it has rested, it sometimes heads out to explore
                 if (time - lastInteraction < 20 && Energy > 80 && modeTime > 40 && M.Chance(dt * 0.03f)) { inWeb = false; Wander(); }
                 return;
             }
+            if (Hungry && TendLarder(false)) return;
             if (modeTime > modeDuration && Energy > 60) EnterIdle(1, 4);
         }
 
@@ -934,7 +1096,14 @@ namespace DeskSpider
             int wx = (int)Math.Round(X) - winSize / 2, wy = (int)Math.Round(Y) - winSize / 2;
             Win.Clear();
             for (int i = 0; i < 8; i++) feetWin[i] = new PointF(legs.Feet[i].X - wx, legs.Feet[i].Y - wy);
-            Renderer.Draw(Win.G, X - wx, Y - wy, Heading, k, Theme, feetWin, Mode == Mode.Eat, palp, shadowLift, redEyes);
+            if (work != null && (Mode == Mode.Wrap || Mode == Mode.Haul))
+            {
+                // the thread runs from the tail to the near side of what it is working on
+                float tail = (Theme.AbdW * 2 + 1) * k, ax = X - (float)Math.Cos(Heading) * tail, ay = Y - (float)Math.Sin(Heading) * tail;
+                float dx = ax - work.X, dy = ay - work.Y, d = Math.Max(1, M.Len(dx, dy)), edge = Math.Min(d, work.Extent * 0.6f);
+                if (d - edge < 40 * k) Renderer.DrawThread(Win.G, new PointF(ax - wx, ay - wy), new PointF(work.X + dx / d * edge - wx, work.Y + dy / d * edge - wy), k);
+            }
+            Renderer.Draw(Win.G, X - wx, Y - wy, Heading, k, Theme, feetWin, HasMouthful, palp, shadowLift, redEyes);
             if (!Win.Visible) Win.Show();
             Win.Present(wx, wy);
         }
