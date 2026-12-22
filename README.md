@@ -1,6 +1,6 @@
 # Desk Spider 🕷️
 
-![The twelve Desk Spider species, and the colours they come in](assets/hero.png)
+![The fifteen Desk Spider species, and what happens when one gets too hungry](assets/hero.png)
 
 A realistic little spider that lives on your Windows screen, seen from above as if it
 were really sitting on the glass. It wanders around in short bursts like a real spider,
@@ -39,9 +39,16 @@ click **More info → Run anyway**.
 * **Hunts**: pick **Release a fly**. Flies buzz around and land now and then; the spider
   stalks a landed fly and lunges. Flies that hit a web get stuck and the spider comes to eat.
 * **Pick it up**: drag it with the mouse and its legs flail; let go and it runs.
-* **Twelve species**, from everyday ones to eccentric ones: a peacock spider with a striped fan, a mirror
-  spider with silver plates, a spiny orb-weaver, a happy-face spider, a sapphire tarantula, a daddy long-legs
-  on stilts and a crab spider with its legs held out sideways.
+* **Gets hungry**: at 0% it crawls to its web, or to a corner if it has none, and stays there until you
+  release a fly for it.
+* **Violence mode** (off until you turn it on): you get a warning when a spider drops to 15%. Below 10% its eyes
+  turn red and it attacks everything: flies, your cursor and any spider that isn't a stronger species. The other
+  one fights back, and the stronger species usually wins. The winner tears the loser apart and eats as much as it
+  is hungry for. Poke either of them to break up a fight. **A spider that loses is gone for good.**
+* **A broom**: click the remains of a spider, or pick **Sweep up remains**, and sweep over them with the mouse.
+* **Fifteen species**, each with its own strength: everyday ones, furry tarantulas and a fluffy jumping spider with
+  hairs you can see, a peacock spider with a striped fan, a happy-face spider, a daddy long-legs on stilts, a crab
+  spider with its legs held out sideways, and one built out of cubes.
 * **A whole family**: up to 6 spiders at once, each with its own name, species, colour and size.
 
 ### Control panel
@@ -49,8 +56,9 @@ click **More info → Run anyway**.
 Every spider gets its own tab in the panel; **+** adds another one (up to 6). Right-clicking a spider
 opens a menu with the same choices for that spider.
 
-* **Species**: House spider, Black widow, Jumping spider, Garden spider, Tarantula, Peacock spider,
-  Mirror spider, Spiny orb-weaver, Happy-face spider, Sapphire tarantula, Daddy long-legs, Crab spider
+* **Species** (strength out of 10): House spider 4, Black widow 8, Jumping spider 6, Garden spider 5, Tarantula 9,
+  Peacock spider 3, Happy-face spider 2, Sapphire tarantula 9, Daddy long-legs 1, Crab spider 6, Curly tarantula 8,
+  Red-knee tarantula 10, Pink-toe tarantula 7, Fluffy jumper 5, Voxel spider 7
 * **Colour**: Natural, Gold, Ruby, Emerald, Ocean, Violet, Albino, Shadow
 * **Size**: Tiny, Small, Medium, Large, Huge
 * **Rename**, **Release a fly**, **Spin a web**, **Rest**, **Send away**
@@ -58,8 +66,8 @@ opens a menu with the same choices for that spider.
 The **Settings** tab holds what goes for all of them:
 
 * **Build a web when left alone for** 1 / 3 / 5 / 10 minutes, or never
-* **Break reminders**, **Hide during full-screen apps**, **Start with Windows**
-* **Add a spider**, **Clear webs**, **Hide spiders**, **Quit**
+* **Break reminders**, **Hide during full-screen apps**, **Start with Windows**, **Violence mode**
+* **Add a spider**, **Clear webs**, **Sweep up remains**, **Hide spiders**, **Quit**
 
 Settings are kept in `%AppData%\DeskSpider\settings.ini`.
 
@@ -86,7 +94,8 @@ pushing a tag like `v1.0.0` attaches it to a release.
   `UpdateLayeredWindow` (`src/LayeredWindow.cs`). Transparent pixels let clicks through.
 * **Noticing changes**: `src/ScreenWatcher.cs` compares about 700 pixels around the spider roughly three times
   a second. They stay in memory only and are overwritten by the next look.
-* **Brain**: a small state machine (`src/Spider.cs`): idle, wander, flee, hunt, hunt the cursor, eat, spin, rest.
+* **Brain**: a small state machine (`src/Spider.cs`): idle, wander, flee, hunt, hunt the cursor, eat, spin, rest, starve, attack, defend.
+* **Fights**: `src/Fight.cs` runs a fight in rounds; the remains and the broom are in `src/Remains.cs`.
 * **Webs**: `src/Extras.cs` builds an orb web as a list of strokes in the order a real
   orb weaver lays them; the spider walks along whichever stroke is being laid.
 * **Control panel**: `src/ControlPanel.cs` is one hand-drawn window with a tab per spider. It only exists while it is open.

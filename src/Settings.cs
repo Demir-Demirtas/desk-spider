@@ -23,6 +23,8 @@ namespace DeskSpider
         public int BreakMinutes = 0;
         public int QuietMinutes = 1;
         public bool HideInFullscreen = true;
+        /// <summary>Very hungry spiders attack everything, other spiders too. Spiders can die, so it is off until you turn it on.</summary>
+        public bool Violence = false;
         public int FliesEaten = 0;
         public DateTime LastSeen = DateTime.Now;
 
@@ -58,6 +60,7 @@ namespace DeskSpider
                             case "QuietMinutes": s.QuietMinutes = Math.Max(0, Math.Min(30, I(v, 1))); break;
                             case "BreakMinutes": s.BreakMinutes = Math.Max(0, I(v, 0)); break;
                             case "HideInFullscreen": s.HideInFullscreen = v == "1"; break;
+                            case "Violence": s.Violence = v == "1"; break;
                             case "FliesEaten": s.FliesEaten = Math.Max(0, I(v, 0)); break;
                             case "LastSeen":
                                 if (DateTime.TryParse(v, Inv, DateTimeStyles.RoundtripKind, out var d)) s.LastSeen = d;
@@ -133,6 +136,7 @@ namespace DeskSpider
                 lines.Add("QuietMinutes=" + QuietMinutes);
                 lines.Add("BreakMinutes=" + BreakMinutes);
                 lines.Add("HideInFullscreen=" + (HideInFullscreen ? 1 : 0));
+                lines.Add("Violence=" + (Violence ? 1 : 0));
                 lines.Add("FliesEaten=" + FliesEaten);
                 lines.Add("LastSeen=" + LastSeen.ToString("o", Inv));
                 File.WriteAllText(FilePath, string.Join(Environment.NewLine, lines));
