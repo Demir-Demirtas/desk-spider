@@ -7,13 +7,15 @@ using System.Windows.Forms;
 
 namespace DeskSpider
 {
-    /// <summary>Owns the spiders, webs, the fly, the tray icon, the menu and the single animation timer.</summary>
+    /// <summary>Owns the spiders, webs, the prey, the tray icon, the menu and the single animation timer.</summary>
     internal sealed class PetManager : ApplicationContext
     {
         public readonly Settings S;
         public readonly List<Spider> Spiders = new List<Spider>();
-        public Fly Fly;
+        public Prey Prey;
         readonly List<Web> webs = new List<Web>();
+        /// <summary>Everything that is wrapped in silk, or being wrapped.</summary>
+        public readonly List<Bundle> Bundles = new List<Bundle>();
         Rectangle[] screens, monitors; // where spiders may walk / the whole monitors
         readonly List<Corpse> corpses = new List<Corpse>();
         readonly List<Fight> fights = new List<Fight>();
@@ -86,7 +88,7 @@ namespace DeskSpider
         public bool Hidden => userHidden || fullscreenHidden;
         public bool HasRemains => corpses.Count > 0;
         public bool Sweeping => broom != null;
-        public bool HasWebs => webs.Count > 0;
+        public bool HasWebs => webs.Count > 0 || Bundles.Count > 0;
         public bool OverPanel(float x, float y) => panel != null && panel.Visible && panel.Bounds.Contains((int)x, (int)y);
 
         void ShowPanel()
@@ -165,7 +167,7 @@ namespace DeskSpider
         }
 
         float KOf(SpiderLook look) => look.Scale * dpi;
-        /// <summary>Scale for things that aren't a spider (flies, notes): your first spider's size.</summary>
+        /// <summary>Scale for things that aren't a spider (prey, notes): your first spider's size.</summary>
         float K => KOf(S.Spiders.Count > 0 ? S.Spiders[0] : new SpiderLook());
         public float QuietSecondsBeforeWeb => S.QuietMinutes <= 0 ? float.MaxValue : S.QuietMinutes * 60f;
 
@@ -239,6 +241,7 @@ namespace DeskSpider
             Spiders.Remove(sp);
             S.Spiders.Remove(sp.Look);
             RemoveWeb(sp.MyWeb);
+            foreach (var b in Bundles.Where(b => b.Keeper == sp).ToList()) RemoveBundle(b);
             sp.Dispose();
             RefreshScreens();
             S.Save();
@@ -314,13 +317,13 @@ namespace DeskSpider
                 if (broom.PutAway) DropBroom();
             }
 
-            if (Fly != null)
+            if (Prey != null)
             {
-                var target = FlyOwner ?? Main ?? Spiders.FirstOrDefault();
+                var target = PreyOwner ?? Main ?? Spiders.FirstOrDefault();
                 if (target != null)
                 {
-                    Fly.Update(dt, ScreenAt(target.X, target.Y), target.X, target.Y, webs);
-                    if (Fly.Dead) { Fly.Dispose(); Fly = null; }
+                    Prey.Update(dt, ScreenAt(target.X, target.Y), target.X, target.Y, webs);
+                    if (Prey.Dead) CatchPrey();
                 }
             }
 
@@ -337,8 +340,9 @@ namespace DeskSpider
                 topCheck = 2f;
                 RefreshScreens(); // the taskbar may have moved
                 foreach (var c in corpses) c.KeepOnTop();
+                foreach (var b in Bundles) b.KeepOnTop();
                 foreach (var s in Spiders) s.KeepOnTop();
-                Fly?.KeepOnTop();
+                Prey?.KeepOnTop();
                 notice?.KeepOnTop();
                 broom?.KeepOnTop();
             }
@@ -388,7 +392,8 @@ namespace DeskSpider
                 float r = s.Radius * 1.1f;
                 if (Math.Abs(s.X - x) < r && Math.Abs(s.Y - y) < r) return true;
             }
-            if (Fly != null && Math.Abs(Fly.X - x) < 45 * K && Math.Abs(Fly.Y - y) < 45 * K) return true;
+            if (Prey != null && Math.Abs(Prey.X - x) < 45 * K && Math.Abs(Prey.Y - y) < 45 * K) return true;
+            foreach (var b in Bundles) if (Math.Abs(b.X - x) < b.Reach && Math.Abs(b.Y - y) < b.Reach) return true;
             foreach (var c in corpses) if (Math.Abs(c.X - x) < c.Radius && Math.Abs(c.Y - y) < c.Radius) return true;
             foreach (var n in new[] { sign, notice })
                 if (n != null && x > n.Left0 - 5 && x < n.Left0 + n.W + 5 && y > n.Top0 - 5 && y < n.Top0 + n.H + 5) return true;
@@ -398,32 +403,95 @@ namespace DeskSpider
             return true; // off the edge of the screen
         }
 
-        // ------------------------------------------------------------------ flies and webs
+        // ------------------------------------------------------------------ prey
 
-        Spider flyFor;
-        /// <summary>The spider the fly was let out for, while it still needs the food.</summary>
-        Spider FlyOwner => flyFor != null && flyFor.Hunger < 95 && Spiders.Contains(flyFor) ? flyFor : null;
+        Spider preyFor;
+        /// <summary>The spider the prey was let out for, while it still needs the food.</summary>
+        Spider PreyOwner => preyFor != null && preyFor.Hunger < 95 && Spiders.Contains(preyFor) ? preyFor : null;
 
-        /// <summary>The fly, if this spider may have it. Only a raging spider takes one that was meant for another.</summary>
-        public Fly FlyFor(Spider s) => FlyOwner == null || FlyOwner == s || s.Raging ? Fly : null;
-
-        /// <summary>Lets out a fly for one spider, or for the hungriest one.</summary>
-        public void SpawnFly(Spider who = null)
+        /// <summary>
+        /// The prey, if this spider may have it. What sticks in a web belongs to the web's owner, unless it was let out
+        /// for a spider that is hungry. Only a raging spider takes what was meant for another.
+        /// </summary>
+        public Prey PreyFor(Spider s)
         {
-            if (Fly != null || Spiders.Count == 0) return;
+            if (Prey == null || s.Raging) return Prey;
+            var owner = PreyOwner;
+            if (Prey.Stuck && (owner == null || !owner.Hungry)) owner = Prey.StuckIn.OwnerSpider;
+            return owner == null || owner == s ? Prey : null;
+        }
+
+        /// <summary>Lets out prey for one spider, or for the hungriest one. Without a kind it is a surprise.</summary>
+        public void SpawnPrey(Spider who = null, PreyKind? kind = null)
+        {
+            if (Prey != null || Spiders.Count == 0) return;
             var m = who != null && Spiders.Contains(who) ? who : Spiders.OrderBy(s => s.Hunger).First();
-            flyFor = m;
-            Fly = new Fly(ScreenAt(m.X, m.Y), K);
-            if (userHidden || fullscreenHidden) Fly.Hide();
+            preyFor = m;
+            Prey = new Prey(kind ?? PreyInfo.Surprise(), ScreenAt(m.X, m.Y), K);
+            if (Hidden) Prey.Hide();
             m.NoticeFood();
         }
 
-        public void CatchFly()
+        public void CatchPrey()
         {
-            if (Fly == null) return;
-            Fly.Dispose();
-            Fly = null;
+            Prey?.Dispose();
+            Prey = null;
         }
+
+        // ------------------------------------------------------------------ the larder
+
+        /// <summary>Starts wrapping the prey that is stuck in this spider's web.</summary>
+        public Bundle WrapPrey(Spider owner)
+        {
+            var p = Prey;
+            var b = new Bundle(owner, p.Info, p.Info.Food, p.X, p.Y, p.Heading, p.K);
+            // too close to where the spider sits, or to something else: it gets another place once it is wrapped
+            if (p.StuckIn.IsFreeSpot(p.X, p.Y, b.Extent)) b.HangIn(p.StuckIn, new PointF(p.X, p.Y));
+            CatchPrey();
+            return AddBundle(b);
+        }
+
+        /// <summary>Starts wrapping what is left of prey that was too much to eat at once.</summary>
+        public Bundle WrapLeftovers(Spider owner, PreyInfo info, float food, float x, float y) =>
+            AddBundle(new Bundle(owner, info, food, x, y, owner.Heading + 1.2f, K));
+
+        /// <summary>Starts wrapping what is left of a dead spider.</summary>
+        public Bundle WrapCorpse(Spider owner, Corpse c)
+        {
+            var b = AddBundle(new Bundle(owner, c));
+            corpses.Remove(c);
+            c.Dispose();
+            if (corpses.Count == 0 && noticeClick == TakeBroom) CloseNotice(); // nothing to sweep up any more
+            return b;
+        }
+
+        Bundle AddBundle(Bundle b)
+        {
+            Bundles.Add(b);
+            b.Render();
+            b.Keeper.KeepOnTop();
+            return b;
+        }
+
+        public void RemoveBundle(Bundle b)
+        {
+            Bundles.Remove(b);
+            b.Dispose();
+        }
+
+        // ------------------------------------------------------------------ webs
+
+        // not in corners that touch a taskbar at the bottom: the spider would hang over it
+        List<int> FreeCorners(Spider who, out Rectangle wa)
+        {
+            var screen = Screen.FromPoint(new Point((int)who.X, (int)who.Y));
+            var area = wa = screen.WorkingArea;
+            var corners = wa.Bottom < screen.Bounds.Bottom ? new[] { 0, 1 } : new[] { 0, 1, 2, 3 };
+            return corners.Where(c => !webs.Any(w => w.WorkArea == area && w.Corner == c)).ToList();
+        }
+
+        /// <summary>Can this spider hang something up: has it a web with room, or a corner for a new one?</summary>
+        public bool CanStore(Spider s) => s.MyWeb != null ? s.MyWeb.HasRoom : FreeCorners(s, out _).Count > 0;
 
         // ------------------------------------------------------------------ violence, remains and the broom
 
@@ -489,18 +557,14 @@ namespace DeskSpider
             var hungry = Spiders.FirstOrDefault(s => s.NeedsWarning);
             if (hungry == null) return;
             hungry.Warned();
-            ShowNotice($"{hungry.Name} is getting very hungry! Feed it, or it will attack everything.", "click to release a fly", 60, hungry, () => SpawnFly(hungry));
+            ShowNotice($"{hungry.Name} is getting very hungry! Feed it, or it will attack everything.", "click to release prey", 60, hungry, () => SpawnPrey(hungry));
         }
 
         /// <summary>Makes a new web for this spider in a free corner of its screen (top corners first).</summary>
         public Web CreateWeb(Spider owner)
         {
             if (owner.MyWeb != null) return owner.MyWeb;
-            var wa = Screen.FromPoint(new Point((int)owner.X, (int)owner.Y)).WorkingArea;
-            var mon = Screen.FromPoint(new Point((int)owner.X, (int)owner.Y)).Bounds;
-            // not in corners that touch a taskbar at the bottom: the spider would hang over it
-            var corners = wa.Bottom < mon.Bottom ? new[] { 0, 1 } : new[] { 0, 1, 2, 3 };
-            var free = corners.Where(c => !webs.Any(w => w.WorkArea == wa && w.Corner == c)).ToList();
+            var free = FreeCorners(owner, out var wa);
             if (free.Count == 0) return null;
             int corner = free
                 .OrderBy(c => c >= 2 ? 1 : 0)
@@ -518,13 +582,15 @@ namespace DeskSpider
             if (w == null) return;
             webs.Remove(w);
             w.OwnerSpider?.ForgetWeb();
-            if (Fly != null && Fly.StuckIn == w) { Fly.Stuck = false; Fly.StuckIn = null; Fly.Spook(); }
+            if (Prey != null && Prey.StuckIn == w) Prey.BreakFree();
+            foreach (var b in w.Larder.ToList()) RemoveBundle(b);
             w.Dispose();
         }
 
         public void ClearWebs()
         {
             foreach (var w in webs.ToList()) RemoveWeb(w);
+            foreach (var b in Bundles.ToList()) RemoveBundle(b); // also what wasn't hung up yet
         }
 
         // ------------------------------------------------------------------ visibility
@@ -540,7 +606,8 @@ namespace DeskSpider
             bool vis = !userHidden && !fullscreenHidden;
             foreach (var s in Spiders) s.SetVisible(vis);
             foreach (var w in webs) { if (vis) w.ShowWeb(); else w.Hide(); }
-            if (Fly != null) { if (vis) Fly.Show(); else Fly.Hide(); }
+            foreach (var b in Bundles) { if (vis) b.Render(); else b.Hide(); }
+            if (Prey != null) { if (vis) Prey.Show(); else Prey.Hide(); }
             if (sign != null) { if (vis) sign.Show(); else sign.Hide(); }
             if (notice != null) { if (vis) notice.Show(); else notice.Hide(); }
             foreach (var c in corpses) { if (vis) c.Render(); else c.Hide(); }
@@ -550,7 +617,7 @@ namespace DeskSpider
         // ------------------------------------------------------------------ menu
 
         ToolStripMenuItem statsItem, napItem, hideItem, removeFriendItem, addFriendItem, startupItem, fullscreenItem, broomItem, violenceItem;
-        ToolStripMenuItem sizeMenu, lookMenu, tintMenu, breakMenu, webMenu, renameItem;
+        ToolStripMenuItem preyMenu, sizeMenu, lookMenu, tintMenu, breakMenu, webMenu, renameItem;
         Spider menuTarget;
 
         public void ShowMenu(Control owner, Spider who)
@@ -571,7 +638,11 @@ namespace DeskSpider
             open.Font = new Font(open.Font, FontStyle.Bold);
             m.Items.Add(open);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(new ToolStripMenuItem("Release a fly", null, (s, e) => SpawnFly(menuTarget)));
+            preyMenu = new ToolStripMenuItem("Release prey");
+            preyMenu.DropDownItems.Add(new ToolStripMenuItem("Surprise", null, (s, e) => SpawnPrey(menuTarget)));
+            foreach (var info in PreyInfo.Choices)
+                preyMenu.DropDownItems.Add(new ToolStripMenuItem(info.Label, null, (s, e) => SpawnPrey(menuTarget, info.Kind)));
+            m.Items.Add(preyMenu);
             m.Items.Add(new ToolStripMenuItem("Spin a web now", null, (s, e) => (menuTarget ?? Main)?.RequestWeb()));
             napItem = new ToolStripMenuItem("Rest", null, (s, e) => ToggleRest(menuTarget ?? Main));
             m.Items.Add(napItem);
@@ -654,13 +725,14 @@ namespace DeskSpider
         {
             var t = menuTarget ?? Main;
             statsItem.Text = t != null ? t.StatsLine : "Desk Spider";
-            if (Spiders.Count == 1 && S.FliesEaten > 0) statsItem.Text += $" ({S.FliesEaten} flies caught)";
+            if (Spiders.Count == 1 && S.FliesEaten > 0) statsItem.Text += $" ({S.FliesEaten} prey eaten)";
             napItem.Text = t != null && t.IsResting ? "Wake up" : "Rest";
             addFriendItem.Enabled = Spiders.Count < MaxSpiders;
             removeFriendItem.Enabled = Spiders.Count > 1;
             removeFriendItem.Text = Spiders.Count > 1 && t != null ? $"Send {t.Name} away" : "Send this spider away";
             renameItem.Text = t != null ? $"Rename {t.Name}…" : "Rename…";
             hideItem.Text = userHidden ? "Show spiders" : "Hide spiders";
+            preyMenu.Enabled = Prey == null;
             napItem.Enabled = t == null || !t.Starving;
             broomItem.Enabled = HasRemains;
             broomItem.Text = Sweeping ? "Put the broom away" : "Sweep up remains";
@@ -696,7 +768,7 @@ namespace DeskSpider
             ClearWebs();
             foreach (var s in Spiders) s.Dispose();
             Spiders.Clear();
-            Fly?.Dispose();
+            CatchPrey();
             CloseNotice();
             DropBroom();
             foreach (var c in corpses) c.Dispose();

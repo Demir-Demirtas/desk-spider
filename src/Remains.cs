@@ -15,15 +15,15 @@ namespace DeskSpider
         public float Mess { get; private set; } = 1;
         public bool HasMeat => Eaten < 0.97f;
         public float Radius => size / 2f;
-        readonly Theme theme;
-        readonly float heading;
+        public readonly Theme Theme;
+        public readonly float Heading;
         readonly int size;
         float drawnEaten = -1;
 
         public Corpse(Spider dead, PetManager mgr) : base(false)
         {
-            PetName = dead.Name; theme = dead.Theme; K = dead.K; X = dead.X; Y = dead.Y; heading = dead.Heading;
-            size = (int)Math.Ceiling(Math.Max(130, theme.Reach * 2.1f) * K);
+            PetName = dead.Name; Theme = dead.Theme; K = dead.K; X = dead.X; Y = dead.Y; Heading = dead.Heading;
+            size = (int)Math.Ceiling(Math.Max(130, Theme.Reach * 2.1f) * K);
             EnsureSurface(size, size);
             Cursor = Cursors.Hand;
             MouseUp += (s, e) => { if (e.Button == MouseButtons.Left) mgr.TakeBroom(); else if (e.Button == MouseButtons.Right) mgr.ShowMenu(this, null); };
@@ -47,7 +47,7 @@ namespace DeskSpider
         {
             drawnEaten = Eaten;
             Clear();
-            Renderer.DrawRemains(G, size / 2f, size / 2f, heading, K, theme, Eaten, 1 - Mess);
+            Renderer.DrawRemains(G, size / 2f, size / 2f, Heading, K, Theme, Eaten, 1 - Mess);
             if (!Visible) Show();
             Present((int)(X - size / 2f), (int)(Y - size / 2f), (byte)(255 * Math.Min(1, Mess * 1.6f)));
         }

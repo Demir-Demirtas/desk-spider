@@ -27,6 +27,10 @@ namespace DeskSpider
         float strokePos, pauseT, nextPause = 3;
         PointF lastPoint;
         public bool Done { get; private set; }
+        /// <summary>The wrapped prey hanging in it.</summary>
+        public readonly List<Bundle> Larder = new List<Bundle>();
+        public const int LarderSize = 6;
+        public bool HasRoom => Larder.Count < LarderSize;
         public float SpiralBuilt { get; private set; } // 0..1 of the sticky spiral
 
         static readonly Pen shadowPen = new Pen(Color.FromArgb(50, 0, 0, 0), 1f);
@@ -265,121 +269,44 @@ namespace DeskSpider
             }
         }
 
-        /// <summary>True if a point is on the built part of the sticky spiral (flies get caught here).</summary>
+        /// <summary>True if a point is on the built part of the sticky spiral (prey gets caught here).</summary>
         public bool Catches(float x, float y)
         {
-            if (SpiralBuilt < 0.25f) return false;
+            if (SpiralBuilt < 0.25f || !HasRoom) return false;
             float dx = x - (left + hub.X), dy = y - (top + hub.Y);
             float d = M.Len(dx, dy);
             return d > 14 * k && d < size * 0.33f;
+        }
+
+        /// <summary>Is this a good place to leave something hanging: clear of the hub, where the spider sits, and of the rest?</summary>
+        public bool IsFreeSpot(float x, float y, float room)
+        {
+            if (M.Len(x - HubScreen.X, y - HubScreen.Y) < 42 * k + room) return false;
+            foreach (var b in Larder) if (M.Len(b.X - x, b.Y - y) < b.Extent + room) return false;
+            return true;
+        }
+
+        /// <summary>The emptiest place on the spiral to hang something.</summary>
+        public PointF FreeSpot()
+        {
+            float r = size / 2.5f * 0.66f, best = -1;
+            double turn = M.Rnd(0, 1);
+            var spot = HubScreen;
+            for (int i = 0; i < 16; i++)
+            {
+                double a = (i + turn) * Math.PI / 8;
+                var p = new PointF(HubScreen.X + (float)Math.Cos(a) * r, HubScreen.Y + (float)Math.Sin(a) * r);
+                float nearest = 1000 * k;
+                foreach (var b in Larder) nearest = Math.Min(nearest, M.Len(b.X - p.X, b.Y - p.Y));
+                if (nearest > best) { best = nearest; spot = p; }
+            }
+            return spot;
         }
 
         public void ShowWeb()
         {
             if (!Visible) Show();
             Present(left, top);
-        }
-    }
-
-    /// <summary>A house fly. It buzzes around, lands now and then, and gets stuck in webs. Click-through.</summary>
-    internal sealed class Fly : LayeredWindow
-    {
-        public float X, Y, VX, VY, Heading;
-        public bool Escaping, Dead, Landed, Stuck;
-        public Web StuckIn;
-        float tx, ty, retarget, life = 60, t, landT, nextLand = 6, buzz;
-        readonly float k;
-        readonly int size;
-
-        public Fly(Rectangle wa, float k) : base(true)
-        {
-            this.k = k;
-            size = (int)Math.Ceiling(34 * k);
-            bool l = M.Chance(0.5f);
-            X = l ? wa.Left - 20 : wa.Right + 20;
-            Y = wa.Top + M.Rnd(0.15f, 0.7f) * wa.Height;
-            EnsureSurface(size, size);
-        }
-
-        public void Update(float dt, Rectangle wa, float sx, float sy, IList<Web> webs)
-        {
-            t += dt;
-            if (!Stuck) life -= dt;
-            if (life <= 0 && !Escaping) { Escaping = true; Landed = false; }
-
-            if (Stuck)
-            {
-                // struggle in the web
-                buzz += dt;
-                float jx = (float)Math.Sin(t * 37) * 0.8f * k, jy = (float)Math.Cos(t * 29) * 0.8f * k;
-                Render(X + jx, Y + jy, (float)Math.Abs(Math.Sin(t * 3)) > 0.5f, 0.8f * k);
-                return;
-            }
-
-            if (Landed)
-            {
-                landT -= dt;
-                if (landT <= 0) { Landed = false; retarget = 0; }
-                else
-                {
-                    if (M.Chance(dt * 0.8f)) Heading += M.Rnd(-0.8f, 0.8f); // turns around on the spot
-                    Render(X, Y, false, 1.2f * k);
-                    return;
-                }
-            }
-
-            retarget -= dt;
-            if (retarget <= 0)
-            {
-                retarget = M.Rnd(0.4f, 1.3f);
-                if (Escaping) { tx = X < wa.Left + wa.Width / 2 ? wa.Left - 200 : wa.Right + 200; ty = wa.Top - 100; }
-                else if (webs.Count > 0 && M.Chance(0.25f))
-                {
-                    var w = webs[M.Rng.Next(webs.Count)];
-                    tx = w.HubScreen.X + M.Rnd(-60, 60) * k; ty = w.HubScreen.Y + M.Rnd(-60, 60) * k;
-                }
-                else
-                {
-                    tx = M.Clamp(sx + M.Rnd(-320, 320) * k, wa.Left + 20, wa.Right - 20);
-                    ty = M.Clamp(sy + M.Rnd(-260, 260) * k, wa.Top + 20, wa.Bottom - 20);
-                }
-            }
-
-            float dx = tx - X, dy = ty - Y, d = Math.Max(1, M.Len(dx, dy));
-            float spd = (Escaping ? 420 : 240) * k;
-            VX += ((dx / d * spd) - VX) * Math.Min(1, 2.5f * dt) + M.Rnd(-1, 1) * 1100 * k * dt;
-            VY += ((dy / d * spd) - VY) * Math.Min(1, 2.5f * dt) + M.Rnd(-1, 1) * 1100 * k * dt;
-            X += VX * dt; Y += VY * dt;
-            if (M.Len(VX, VY) > 5) Heading = (float)Math.Atan2(VY, VX);
-
-            if (Escaping && (X < wa.Left - 120 || X > wa.Right + 120 || Y < wa.Top - 80)) { Dead = true; return; }
-
-            foreach (var w in webs)
-                if (w.Catches(X, Y)) { Stuck = true; StuckIn = w; Landed = false; break; }
-
-            nextLand -= dt;
-            if (!Escaping && !Stuck && nextLand <= 0 && X > wa.Left + 30 && X < wa.Right - 30 && Y > wa.Top + 30 && Y < wa.Bottom - 30)
-            {
-                Landed = true; landT = M.Rnd(2.5f, 7f); nextLand = M.Rnd(4f, 10f); VX = VY = 0;
-            }
-            Render(X, Y, true, 6 * k);
-        }
-
-        /// <summary>The fly takes off in a hurry (e.g. when a spider lunges and misses).</summary>
-        public void Spook()
-        {
-            if (Stuck) return;
-            Landed = false;
-            retarget = 0;
-            nextLand = M.Rnd(3f, 6f);
-        }
-
-        void Render(float x, float y, bool flying, float shadow)
-        {
-            Clear();
-            Renderer.DrawFly(G, size / 2f, size / 2f, Heading, k, flying ? t * 70 : 0.4f, shadow);
-            if (!Visible) Show();
-            Present((int)(x - size / 2f), (int)(y - size / 2f));
         }
     }
 

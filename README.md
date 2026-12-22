@@ -4,7 +4,7 @@
 
 A realistic little spider that lives on your Windows screen, seen from above as if it
 were really sitting on the glass. It wanders around in short bursts like a real spider,
-bolts when the mouse rushes at it or the screen suddenly changes, stalks flies and sometimes your
+bolts when the mouse rushes at it or the screen suddenly changes, stalks its prey and sometimes your
 cursor, and when you leave it alone for a while it builds a real orb web in a corner and rests in it.
 
 It's a single small `.exe` with nothing to install, and it is built to stay light: one
@@ -36,13 +36,20 @@ click **More info → Run anyway**.
 * **Builds webs**: left alone for a minute (configurable), it walks to a corner and
   spins a real orb web: frame, radii, hub, then the sticky spiral from the outside in.
   It takes about a minute and a half. Then it rests head-down in the middle.
-* **Hunts**: pick **Release a fly**. Flies buzz around and land now and then; the spider
-  stalks a landed fly and lunges. Flies that hit a web get stuck and the spider comes to eat.
+* **Hunts**: release a fly (feeds 45%), a moth (60%) or a cricket (80%), or pick **Surprise**, which now and then
+  brings a golden fly (100%, and full energy). The spider stalks what has landed and lunges.
+* **Wraps its prey**: whatever gets stuck in its web is wrapped in silk, tied down and eaten when the spider gets
+  hungry (below 60%). If a cricket, a moth or a dead spider is too much for one meal, it wraps the rest, drags it to
+  its web and hangs it up there; without a web it builds one first. A web holds six of these. **Clear webs** removes
+  them too, and they are gone when you quit.
+
+![The four kinds of prey, and a spider wrapping a cricket in its web](assets/prey.png)
+
 * **Pick it up**: drag it with the mouse and its legs flail; let go and it runs.
 * **Gets hungry**: at 0% it crawls to its web, or to a corner if it has none, and stays there until you
-  release a fly for it.
+  release prey for it.
 * **Violence mode** (off until you turn it on): you get a warning when a spider drops to 15%. Below 10% its eyes
-  turn red and it attacks everything: flies, your cursor and any spider that isn't a stronger species. The other
+  turn red and it attacks everything: prey, your cursor and any spider that isn't a stronger species. The other
   one fights back, and the stronger species usually wins. The winner tears the loser apart and eats as much as it
   is hungry for. Poke either of them to break up a fight. **A spider that loses is gone for good.**
 * **A broom**: click the remains of a spider, or pick **Sweep up remains**, and sweep over them with the mouse.
@@ -61,7 +68,7 @@ opens a menu with the same choices for that spider.
   Red-knee tarantula 10, Pink-toe tarantula 7, Fluffy jumper 5, Voxel spider 7
 * **Colour**: Natural, Gold, Ruby, Emerald, Ocean, Violet, Albino, Shadow
 * **Size**: Tiny, Small, Medium, Large, Huge
-* **Rename**, **Release a fly**, **Spin a web**, **Rest**, **Send away**
+* **Rename**, **Release prey**, **Spin a web**, **Rest**, **Send away**
 
 The **Settings** tab holds what goes for all of them:
 
@@ -90,12 +97,13 @@ pushing a tag like `v1.0.0` attaches it to a release.
   colours costs no memory to speak of.
   Each leg is a two-segment chain. Feet are planted in screen space and step in an
   alternating tetrapod gait when they fall too far behind, like a real spider's.
-* **Transparency**: every spider, web and fly is a borderless layered window updated with
+* **Transparency**: every spider, web and piece of prey is a borderless layered window updated with
   `UpdateLayeredWindow` (`src/LayeredWindow.cs`). Transparent pixels let clicks through.
 * **Noticing changes**: `src/ScreenWatcher.cs` compares about 700 pixels around the spider roughly three times
   a second. They stay in memory only and are overwritten by the next look.
-* **Brain**: a small state machine (`src/Spider.cs`): idle, wander, flee, hunt, hunt the cursor, eat, spin, rest, starve, attack, defend.
+* **Brain**: a small state machine (`src/Spider.cs`): idle, wander, flee, hunt, hunt the cursor, eat, wrap, haul, spin, rest, starve, attack, defend.
 * **Fights**: `src/Fight.cs` runs a fight in rounds; the remains and the broom are in `src/Remains.cs`.
+* **Prey**: `src/Prey.cs` moves it, `src/Bundle.cs` is anything wrapped in silk, `src/PreyRenderer.cs` draws both.
 * **Webs**: `src/Extras.cs` builds an orb web as a list of strokes in the order a real
   orb weaver lays them; the spider walks along whichever stroke is being laid.
 * **Control panel**: `src/ControlPanel.cs` is one hand-drawn window with a tab per spider. It only exists while it is open.

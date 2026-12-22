@@ -10,7 +10,7 @@ namespace DeskSpider
     /// legs are two-segment chains in screen space so feet can stay planted.
     /// Leg index i: 0..3 left side front→back, 4..7 right side front→back.
     /// </summary>
-    internal static class Renderer
+    internal static partial class Renderer
     {
         static readonly float[] HipAngle = { 30, 62, 100, 135 };
         static readonly float[] FootDist = { 44, 39, 32, 40 };
@@ -430,12 +430,16 @@ namespace DeskSpider
 
         // ---------------------------------------------------------------- remains
 
+        /// <summary>How big the abdomen still is when this much of the spider is eaten.</summary>
+        public static float Belly(float eaten) => 1 - 0.75f * M.Clamp((eaten - 0.25f) / 0.7f, 0, 1);
+
         // the order in which legs are torn off; the last two are left over as scraps
         static readonly int[] TornOrder = { 2, 5, 0, 7, 3, 6, 1, 4 };
 
         /// <summary>A dead spider with its legs curled in. eaten (0..1) is how much of it is gone:
-        /// legs are torn off, lie about and vanish one by one while the abdomen shrinks. scatter spreads the pieces.</summary>
-        public static void DrawRemains(Graphics g, float cx, float cy, float heading, float k, Theme th, float eaten, float scatter)
+        /// legs are torn off, lie about and vanish one by one while the abdomen shrinks. scatter spreads the pieces.
+        /// wrapped (0..1) pulls everything together again and hides the legs one by one under the silk.</summary>
+        public static void DrawRemains(Graphics g, float cx, float cy, float heading, float k, Theme th, float eaten, float scatter, float wrapped = 0)
         {
             redEyes = false;
             float lw = th.LegWidth * k;
@@ -444,14 +448,15 @@ namespace DeskSpider
                 int i = TornOrder[n];
                 float torn = 0.02f + n * 0.1f; // torn off here, eaten a little later
                 if (n < 6 && eaten > torn + 0.16f) continue;
+                if (wrapped > 0.35f + n * 0.07f) continue;
                 float ll = th.LegScale * th.LegLen[i & 3] * k;
                 var hip = ToWorld(HipLocal(i, th), cx, cy, heading, k);
-                var foot = ToWorld(RestFootLocal(i, th, 0.5f), cx, cy, heading, k);
+                var foot = ToWorld(RestFootLocal(i, th, 0.5f - 0.2f * wrapped), cx, cy, heading, k);
                 var knee = Knee(i, hip, ref foot, L1[i & 3] * ll, L2[i & 3] * ll);
                 var st = g.Save();
                 if (eaten > torn || scatter > 0)
                 {
-                    float off = (eaten > torn ? 9f : 0f) + scatter * 16f;
+                    float off = ((eaten > torn ? 9f : 0f) + scatter * 16f) * (1 - wrapped);
                     float ox = knee.X - cx, oy = knee.Y - cy, od = Math.Max(0.01f, M.Len(ox, oy));
                     g.TranslateTransform(knee.X + ox / od * off * k, knee.Y + oy / od * off * k);
                     g.RotateTransform((Noise(i + 40) - 0.5f) * (eaten > torn ? 150 : 80 * scatter));
@@ -463,7 +468,7 @@ namespace DeskSpider
                 DrawLeg(g, th, hip, knee, foot, lw, k);
                 g.Restore(st);
             }
-            float belly = 1 - 0.75f * M.Clamp((eaten - 0.25f) / 0.7f, 0, 1);
+            float belly = Belly(eaten);
             var body = g.Save();
             g.TranslateTransform(cx, cy);
             g.RotateTransform(heading * M.Deg);
@@ -597,43 +602,6 @@ namespace DeskSpider
                     for (int s = -1; s <= 1; s += 2) g.FillEllipse(b, ax - aw * 0.3f - 0.7f, s * ah * 0.25f - 0.7f, 1.4f, 1.4f);
                     break;
             }
-        }
-
-        // ---------------------------------------------------------------- fly
-
-        static readonly SolidBrush flyBody = new SolidBrush(Color.FromArgb(255, 34, 34, 38));
-        static readonly SolidBrush flyThorax = new SolidBrush(Color.FromArgb(255, 70, 70, 74));
-        static readonly SolidBrush flyWing = new SolidBrush(Color.FromArgb(110, 205, 220, 235));
-        static readonly SolidBrush flyEye = new SolidBrush(Color.FromArgb(255, 140, 40, 30));
-        static readonly SolidBrush flyShadow = new SolidBrush(Color.FromArgb(40, 0, 0, 0));
-
-        /// <summary>House fly seen from above, facing heading.</summary>
-        public static void DrawFly(Graphics g, float x, float y, float heading, float k, float wingPhase, float shadowDist)
-        {
-            var st = g.Save();
-            g.TranslateTransform(x + shadowDist, y + shadowDist * 1.6f);
-            g.RotateTransform(heading * M.Deg);
-            g.ScaleTransform(k, k);
-            g.FillEllipse(flyShadow, -5f, -3.2f, 10f, 6.4f);
-            g.Restore(st);
-
-            st = g.Save();
-            g.TranslateTransform(x, y);
-            g.RotateTransform(heading * M.Deg);
-            g.ScaleTransform(k, k);
-            float spread = 0.55f + 0.45f * (float)Math.Abs(Math.Sin(wingPhase));
-            for (int s = -1; s <= 1; s += 2)
-            {
-                var w = g.Save();
-                g.RotateTransform(s * (150 + 22 * spread));
-                g.FillEllipse(flyWing, 0, -1.8f, 7.5f, 3.6f);
-                g.Restore(w);
-            }
-            g.FillEllipse(flyBody, -5.5f, -2.3f, 6.5f, 4.6f);
-            g.FillEllipse(flyThorax, -0.8f, -2.2f, 4.6f, 4.4f);
-            g.FillEllipse(flyEye, 2.4f, -2.4f, 2.2f, 2.2f);
-            g.FillEllipse(flyEye, 2.4f, 0.2f, 2.2f, 2.2f);
-            g.Restore(st);
         }
     }
 }
