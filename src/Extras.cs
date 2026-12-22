@@ -383,7 +383,7 @@ namespace DeskSpider
         }
     }
 
-    /// <summary>A small break-reminder note. Click to dismiss.</summary>
+    /// <summary>A small note: a break reminder or news about a spider. Click to dismiss.</summary>
     internal sealed class SignWindow : LayeredWindow
     {
         public bool Dismissed;
@@ -394,11 +394,11 @@ namespace DeskSpider
         static readonly Pen border = new Pen(Color.FromArgb(120, 140, 120, 90), 1f);
         static readonly SolidBrush shadow = new SolidBrush(Color.FromArgb(40, 0, 0, 0));
 
-        public SignWindow(string text, Rectangle wa, float k) : base(false)
+        public SignWindow(string text, Rectangle wa, float k, string hintText = "click to dismiss", int width = 210, bool second = false) : base(false)
         {
             float s = Math.Max(1f, k * 1.3f);
-            W = (int)(210 * s); H = (int)(74 * s);
-            Left0 = wa.Left + (wa.Width - W) / 2; Top0 = wa.Top + (int)(40 * s);
+            W = (int)(width * s); H = (int)(74 * s);
+            Left0 = wa.Left + (wa.Width - W) / 2; Top0 = wa.Top + (int)((second ? 122 : 40) * s); // below a break reminder
             EnsureSurface(W, H);
             Cursor = System.Windows.Forms.Cursors.Hand;
             MouseUp += (o, e) => Dismissed = true;
@@ -413,7 +413,7 @@ namespace DeskSpider
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 g.DrawString(text, f, ink, new RectangleF(rect.X + 8, rect.Y + 2, rect.Width - 16, rect.Height - 16 * s), sf);
-                g.DrawString("click to dismiss", f2, hint, new RectangleF(rect.X, rect.Bottom - 16 * s, rect.Width, 14 * s), sf);
+                g.DrawString(hintText, f2, hint, new RectangleF(rect.X, rect.Bottom - 16 * s, rect.Width, 14 * s), sf);
             }
             Show();
             Present(Left0, Top0);

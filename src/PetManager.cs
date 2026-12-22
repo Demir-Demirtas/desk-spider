@@ -15,7 +15,13 @@ namespace DeskSpider
         public Fly Fly;
         readonly List<Web> webs = new List<Web>();
         Rectangle[] screens, monitors; // where spiders may walk / the whole monitors
-        SignWindow sign;
+        readonly List<Corpse> corpses = new List<Corpse>();
+        readonly List<Fight> fights = new List<Fight>();
+        SignWindow sign, notice;
+        float noticeTime;
+        Spider noticeAbout; // set while the notice is a hunger warning
+        Action noticeClick;
+        Broom broom;
         ControlPanel panel;
 
         public float CursorX, CursorY, CursorVX, CursorVY, CursorSpeed;
@@ -78,6 +84,8 @@ namespace DeskSpider
 
         public bool UserHidden => userHidden;
         public bool Hidden => userHidden || fullscreenHidden;
+        public bool HasRemains => corpses.Count > 0;
+        public bool Sweeping => broom != null;
         public bool HasWebs => webs.Count > 0;
         public bool OverPanel(float x, float y) => panel != null && panel.Visible && panel.Bounds.Contains((int)x, (int)y);
 
@@ -127,6 +135,8 @@ namespace DeskSpider
             S.Save();
             if (!S.HideInFullscreen && fullscreenHidden) { fullscreenHidden = false; ApplyVisibility(); }
         }
+
+        public void ToggleViolence() { S.Violence = !S.Violence; S.Save(); }
 
         public void ToggleRest(Spider t)
         {
@@ -225,6 +235,7 @@ namespace DeskSpider
         public void RemoveSpider(Spider sp)
         {
             if (sp == null || Spiders.Count <= 1 || !Spiders.Contains(sp)) return;
+            if (menuTarget == sp) menu.Close(); // its menu would act on another spider
             Spiders.Remove(sp);
             S.Spiders.Remove(sp.Look);
             RemoveWeb(sp.MyWeb);
@@ -248,10 +259,15 @@ namespace DeskSpider
             double now = clock.Elapsed.TotalSeconds;
             float dt = (float)Math.Min(0.1, now - last);
             last = now;
-            if (dt <= 0) return;
+            if (dt > 0) Step(dt);
+        }
 
+        /// <summary>Moves everything on by dt seconds.</summary>
+        void Step(float dt)
+        {
             var p = Control.MousePosition;
             float cvx = (p.X - CursorX) / dt, cvy = (p.Y - CursorY) / dt;
+            float cdx = p.X - CursorX, cdy = p.Y - CursorY;
             CursorVX += (cvx - CursorVX) * 0.5f;
             CursorVY += (cvy - CursorVY) * 0.5f;
             CursorSpeed = M.Len(CursorVX, CursorVY);
@@ -287,11 +303,20 @@ namespace DeskSpider
                 foreach (var s in Spiders) s.LookAround(menuOpen);
             }
 
+            foreach (var f in fights.ToArray()) f.Update(dt);
+            fights.RemoveAll(f => f.Over);
             foreach (var s in Spiders.ToArray()) s.Update(dt);
+            UpdateNotice(dt);
+            if (broom != null)
+            {
+                broom.Update(dt, CursorX, CursorY, cdx, cdy, corpses);
+                foreach (var c in corpses.Where(c => c.Mess <= 0).ToList()) { corpses.Remove(c); c.Dispose(); }
+                if (broom.PutAway) DropBroom();
+            }
 
             if (Fly != null)
             {
-                var target = Main ?? Spiders.FirstOrDefault();
+                var target = FlyOwner ?? Main ?? Spiders.FirstOrDefault();
                 if (target != null)
                 {
                     Fly.Update(dt, ScreenAt(target.X, target.Y), target.X, target.Y, webs);
@@ -311,8 +336,11 @@ namespace DeskSpider
             {
                 topCheck = 2f;
                 RefreshScreens(); // the taskbar may have moved
+                foreach (var c in corpses) c.KeepOnTop();
                 foreach (var s in Spiders) s.KeepOnTop();
                 Fly?.KeepOnTop();
+                notice?.KeepOnTop();
+                broom?.KeepOnTop();
             }
 
             trayTimer -= dt;
@@ -335,6 +363,12 @@ namespace DeskSpider
             RefreshScreens();
             ClearWebs();
             foreach (var s in Spiders) { s.KeepInside(); s.Startle(); }
+            foreach (var c in corpses)
+            {
+                var b = ScreenAt(c.X, c.Y);
+                c.X = M.Clamp(c.X, b.Left, b.Right); c.Y = M.Clamp(c.Y, b.Top, b.Bottom);
+                if (!Hidden) c.Render();
+            }
         }
 
         void ShowBreak()
@@ -355,7 +389,10 @@ namespace DeskSpider
                 if (Math.Abs(s.X - x) < r && Math.Abs(s.Y - y) < r) return true;
             }
             if (Fly != null && Math.Abs(Fly.X - x) < 45 * K && Math.Abs(Fly.Y - y) < 45 * K) return true;
-            if (sign != null && x > sign.Left0 - 5 && x < sign.Left0 + sign.W + 5 && y > sign.Top0 - 5 && y < sign.Top0 + sign.H + 5) return true;
+            foreach (var c in corpses) if (Math.Abs(c.X - x) < c.Radius && Math.Abs(c.Y - y) < c.Radius) return true;
+            foreach (var n in new[] { sign, notice })
+                if (n != null && x > n.Left0 - 5 && x < n.Left0 + n.W + 5 && y > n.Top0 - 5 && y < n.Top0 + n.H + 5) return true;
+            if (broom != null && Math.Abs(CursorX - x) < 140 * Math.Max(0.7f, K) && Math.Abs(CursorY - y) < 150 * Math.Max(0.7f, K)) return true;
             if (OverPanel(x, y)) return true;
             foreach (var b in monitors) if (b.Contains((int)x, (int)y)) return false;
             return true; // off the edge of the screen
@@ -363,12 +400,22 @@ namespace DeskSpider
 
         // ------------------------------------------------------------------ flies and webs
 
-        public void SpawnFly()
+        Spider flyFor;
+        /// <summary>The spider the fly was let out for, while it still needs the food.</summary>
+        Spider FlyOwner => flyFor != null && flyFor.Hunger < 95 && Spiders.Contains(flyFor) ? flyFor : null;
+
+        /// <summary>The fly, if this spider may have it. Only a raging spider takes one that was meant for another.</summary>
+        public Fly FlyFor(Spider s) => FlyOwner == null || FlyOwner == s || s.Raging ? Fly : null;
+
+        /// <summary>Lets out a fly for one spider, or for the hungriest one.</summary>
+        public void SpawnFly(Spider who = null)
         {
             if (Fly != null || Spiders.Count == 0) return;
-            var m = Main ?? Spiders[0];
+            var m = who != null && Spiders.Contains(who) ? who : Spiders.OrderBy(s => s.Hunger).First();
+            flyFor = m;
             Fly = new Fly(ScreenAt(m.X, m.Y), K);
             if (userHidden || fullscreenHidden) Fly.Hide();
+            m.NoticeFood();
         }
 
         public void CatchFly()
@@ -376,6 +423,73 @@ namespace DeskSpider
             if (Fly == null) return;
             Fly.Dispose();
             Fly = null;
+        }
+
+        // ------------------------------------------------------------------ violence, remains and the broom
+
+        /// <summary>The weakest spider that this one dares to attack: never one of a stronger species.</summary>
+        public Spider WeakestNear(Spider hunter) => Spiders
+            .Where(s => CanBeAttacked(s, hunter) && s.Theme.Strength <= hunter.Theme.Strength)
+            .OrderBy(s => s.Theme.Strength).ThenBy(s => M.Len(s.X - hunter.X, s.Y - hunter.Y)).FirstOrDefault();
+
+        public bool CanBeAttacked(Spider s, Spider by) =>
+            s != by && Spiders.Contains(s) && s.Mode != Mode.Held && s.Mode != Mode.Fight && !(s.Mode == Mode.Defend && !s.DefendsAgainst(by));
+
+        public void StartFight(Spider attacker, Spider defender) => fights.Add(new Fight(this, attacker, defender));
+
+        public void FinishFight(Spider winner, Spider loser)
+        {
+            var c = new Corpse(loser, this);
+            corpses.Add(c);
+            string text = $"{winner.Name} killed {loser.Name}.";
+            RemoveSpider(loser);
+            c.Render();
+            winner.KeepOnTop();
+            winner.Feast(c);
+            if (broom == null) ShowNotice(text, "click to get the broom", 300, null, TakeBroom);
+        }
+
+        /// <summary>Hands over the broom, or puts it away again.</summary>
+        public void ToggleBroom() { if (broom != null) DropBroom(); else TakeBroom(); }
+
+        public void TakeBroom()
+        {
+            if (broom != null || corpses.Count == 0 || Hidden) return;
+            broom = new Broom(K);
+        }
+
+        void DropBroom() { broom?.Dispose(); broom = null; }
+
+        void ShowNotice(string text, string hint, float seconds, Spider about, Action click)
+        {
+            CloseNotice();
+            var near = about ?? Main;
+            var wa = near != null ? Screen.FromPoint(new Point((int)near.X, (int)near.Y)).WorkingArea : Screen.PrimaryScreen.WorkingArea;
+            notice = new SignWindow(text, wa, K, hint, 310, true);
+            noticeTime = seconds; noticeAbout = about; noticeClick = click;
+        }
+
+        void CloseNotice() { notice?.Dispose(); notice = null; noticeAbout = null; noticeClick = null; }
+
+        void UpdateNotice(float dt)
+        {
+            if (notice != null)
+            {
+                noticeTime -= dt;
+                bool clicked = notice.Dismissed, settled = noticeAbout != null && (!Spiders.Contains(noticeAbout) || noticeAbout.Hunger > Spider.WarnAt || !S.Violence);
+                if (clicked || settled || noticeTime <= 0)
+                {
+                    var act = clicked ? noticeClick : null;
+                    CloseNotice();
+                    act?.Invoke();
+                }
+            }
+            // a hunger warning may replace the news about a fight, but warnings wait for each other
+            if (noticeAbout != null) return;
+            var hungry = Spiders.FirstOrDefault(s => s.NeedsWarning);
+            if (hungry == null) return;
+            hungry.Warned();
+            ShowNotice($"{hungry.Name} is getting very hungry! Feed it, or it will attack everything.", "click to release a fly", 60, hungry, () => SpawnFly(hungry));
         }
 
         /// <summary>Makes a new web for this spider in a free corner of its screen (top corners first).</summary>
@@ -428,11 +542,14 @@ namespace DeskSpider
             foreach (var w in webs) { if (vis) w.ShowWeb(); else w.Hide(); }
             if (Fly != null) { if (vis) Fly.Show(); else Fly.Hide(); }
             if (sign != null) { if (vis) sign.Show(); else sign.Hide(); }
+            if (notice != null) { if (vis) notice.Show(); else notice.Hide(); }
+            foreach (var c in corpses) { if (vis) c.Render(); else c.Hide(); }
+            if (!vis) DropBroom();
         }
 
         // ------------------------------------------------------------------ menu
 
-        ToolStripMenuItem statsItem, napItem, hideItem, removeFriendItem, addFriendItem, startupItem, fullscreenItem;
+        ToolStripMenuItem statsItem, napItem, hideItem, removeFriendItem, addFriendItem, startupItem, fullscreenItem, broomItem, violenceItem;
         ToolStripMenuItem sizeMenu, lookMenu, tintMenu, breakMenu, webMenu, renameItem;
         Spider menuTarget;
 
@@ -454,10 +571,12 @@ namespace DeskSpider
             open.Font = new Font(open.Font, FontStyle.Bold);
             m.Items.Add(open);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(new ToolStripMenuItem("Release a fly", null, (s, e) => SpawnFly()));
+            m.Items.Add(new ToolStripMenuItem("Release a fly", null, (s, e) => SpawnFly(menuTarget)));
             m.Items.Add(new ToolStripMenuItem("Spin a web now", null, (s, e) => (menuTarget ?? Main)?.RequestWeb()));
             napItem = new ToolStripMenuItem("Rest", null, (s, e) => ToggleRest(menuTarget ?? Main));
             m.Items.Add(napItem);
+            broomItem = new ToolStripMenuItem("Sweep up remains", null, (s, e) => ToggleBroom());
+            m.Items.Add(broomItem);
             m.Items.Add(new ToolStripSeparator());
 
             addFriendItem = new ToolStripMenuItem("Add another spider", null, (s, e) => AddFriend());
@@ -513,6 +632,8 @@ namespace DeskSpider
 
             fullscreenItem = new ToolStripMenuItem("Hide during full-screen apps", null, (s, e) => ToggleFullscreenSetting());
             startupItem = new ToolStripMenuItem("Start with Windows", null, (s, e) => Settings.StartWithWindows = !Settings.StartWithWindows);
+            violenceItem = new ToolStripMenuItem("Violence mode", null, (s, e) => ToggleViolence());
+            m.Items.Add(violenceItem);
             m.Items.Add(fullscreenItem);
             m.Items.Add(startupItem);
             m.Items.Add(new ToolStripMenuItem("Clear webs", null, (s, e) => ClearWebs()));
@@ -540,6 +661,10 @@ namespace DeskSpider
             removeFriendItem.Text = Spiders.Count > 1 && t != null ? $"Send {t.Name} away" : "Send this spider away";
             renameItem.Text = t != null ? $"Rename {t.Name}…" : "Rename…";
             hideItem.Text = userHidden ? "Show spiders" : "Hide spiders";
+            napItem.Enabled = t == null || !t.Starving;
+            broomItem.Enabled = HasRemains;
+            broomItem.Text = Sweeping ? "Put the broom away" : "Sweep up remains";
+            violenceItem.Checked = S.Violence;
             fullscreenItem.Checked = S.HideInFullscreen;
             startupItem.Checked = Settings.StartWithWindows;
             foreach (ToolStripMenuItem i in sizeMenu.DropDownItems) i.Checked = t != null && Math.Abs((float)i.Tag - t.Look.Scale) < 0.01f;
@@ -572,6 +697,10 @@ namespace DeskSpider
             foreach (var s in Spiders) s.Dispose();
             Spiders.Clear();
             Fly?.Dispose();
+            CloseNotice();
+            DropBroom();
+            foreach (var c in corpses) c.Dispose();
+            corpses.Clear();
             sign?.Dispose();
             tray.Visible = false;
             tray.Dispose();

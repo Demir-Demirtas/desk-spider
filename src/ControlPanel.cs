@@ -32,15 +32,16 @@ namespace DeskSpider
             public bool IsEnabled => Enabled == null || Enabled();
         }
 
-        const int W = 780, H = 600, TitleH = 44;
+        const int W = 780, H = 692, TitleH = 44;
         const float RX = 304, RW = 452; // the settings column
         const float TabY = 50, TabH = 38, TopY = 102;
-        const float CardY = TopY + 22, CardW = 107, CardH = 84, TintY = 418, SizeY = 478;
+        const float CardY = TopY + 22, CardW = 107, CardH = 84, TintY = 510, SizeY = 570;
         const float WebY = TopY + 22, BreakY = TopY + 84, ToggleY = TopY + 140;
+        const float ButtonY = TopY + 338; // the buttons on the left, 42 apart
 
         static readonly Color Bg = Hex(0x16151A), Surface = Hex(0x211F27), SurfaceHot = Hex(0x2C2934), Line = Hex(0x3B3744),
-            Silk = Hex(0xEEEAE2), Dim = Hex(0xA39DAB), Amber = Hex(0xE3A038), AmberHot = Hex(0xF0B45A), Ink = Hex(0x1D1406);
-        static readonly RectangleF PreviewR = new RectangleF(24, TopY, 252, 190), StatsR = new RectangleF(24, TopY + 196, 252, 104);
+            Silk = Hex(0xEEEAE2), Dim = Hex(0xA39DAB), Amber = Hex(0xE3A038), AmberHot = Hex(0xF0B45A), Ink = Hex(0x1D1406), Alarm = Hex(0xE0483A);
+        static readonly RectangleF PreviewR = new RectangleF(24, TopY, 252, 190), StatsR = new RectangleF(24, TopY + 196, 252, 128);
 
         readonly PetManager mgr;
         readonly List<Item> items = new List<Item>();
@@ -54,7 +55,7 @@ namespace DeskSpider
         Item hot, pressed, renameItem;
         int focus = -1, tab = SpiderTab, laidOut = -1;
         bool showFocus, startup = Settings.StartWithWindows;
-        Spider picked;
+        Spider picked, renaming;
         TextBox nameBox;
         double last;
         float statsT;
@@ -170,11 +171,12 @@ namespace DeskSpider
             // ---- a spider's tab: left, the spider
             int t = SpiderTab;
             renameItem = Button(t, 202, TopY + 200, 74, 28, () => "Rename", BeginRename);
-            Button(t, 24, TopY + 310, 122, 34, () => "Release a fly", mgr.SpawnFly, () => mgr.Fly == null && !mgr.Hidden);
-            Button(t, 154, TopY + 310, 122, 34, () => "Spin a web", () => Picked?.RequestWeb(), () => !mgr.Hidden);
-            Button(t, 24, TopY + 352, 122, 34, () => Picked != null && Picked.IsResting ? "Wake up" : "Rest", () => mgr.ToggleRest(Picked), () => !mgr.Hidden);
-            Button(t, 154, TopY + 352, 122, 34, () => "Send away", () => { EndRename(false); mgr.RemoveSpider(Picked); ShowSpider(Picked); },
+            Button(t, 24, ButtonY, 122, 34, () => "Release a fly", () => mgr.SpawnFly(Picked), () => mgr.Fly == null && !mgr.Hidden);
+            Button(t, 154, ButtonY, 122, 34, () => "Spin a web", () => Picked?.RequestWeb(), () => !mgr.Hidden && Picked != null && !Picked.Starving);
+            Button(t, 24, ButtonY + 42, 122, 34, () => Picked != null && Picked.IsResting ? "Wake up" : "Rest", () => mgr.ToggleRest(Picked), () => !mgr.Hidden && Picked != null && !Picked.Starving);
+            Button(t, 154, ButtonY + 42, 122, 34, () => "Send away", () => { EndRename(false); mgr.RemoveSpider(Picked); ShowSpider(Picked); },
                 () => mgr.Spiders.Count > 1, "Send this spider away");
+            BroomButton(t, ButtonY + 84);
 
             // right: how it looks
             for (int i = 0; i < Theme.All.Length; i++)
@@ -202,17 +204,22 @@ namespace DeskSpider
 
             // ---- settings for all spiders
             t = GeneralTab;
-            Button(t, 24, TopY + 310, 122, 34, () => "Add a spider", () => { var sp = mgr.AddFriend(); if (sp != null) Pick(sp); },
+            Button(t, 24, ButtonY, 122, 34, () => "Add a spider", () => { var sp = mgr.AddFriend(); if (sp != null) Pick(sp); },
                 () => mgr.Spiders.Count < PetManager.MaxSpiders);
-            Button(t, 154, TopY + 310, 122, 34, () => "Clear webs", mgr.ClearWebs, () => mgr.HasWebs);
+            Button(t, 154, ButtonY, 122, 34, () => "Clear webs", mgr.ClearWebs, () => mgr.HasWebs);
+            BroomButton(t, ButtonY + 42);
             Segments(t, WebY, "Build a web when left alone for", PetManager.QuietChoices, v => v == S.QuietMinutes, mgr.SetQuietMinutes);
             Segments(t, BreakY, "Break reminders every", PetManager.BreakChoices, v => v == S.BreakMinutes, mgr.SetBreakMinutes);
             items.Add(new Item { Kind = Kind.Toggle, Tab = t, R = new RectangleF(RX, ToggleY, RW, 30), Text = () => "Hide during full-screen apps", On = () => S.HideInFullscreen, Click = mgr.ToggleFullscreenSetting });
             items.Add(new Item { Kind = Kind.Toggle, Tab = t, R = new RectangleF(RX, ToggleY + 36, RW, 30), Text = () => "Start with Windows", On = () => startup, Click = ToggleStartup });
+            items.Add(new Item { Kind = Kind.Toggle, Tab = t, R = new RectangleF(RX, ToggleY + 72, RW, 30), Text = () => "Violence mode", On = () => S.Violence, Click = mgr.ToggleViolence });
 
             Button(AnyTab, RX + RW - 246, H - 50, 130, 34, () => mgr.UserHidden ? "Show spiders" : "Hide spiders", mgr.ToggleHidden);
             Button(AnyTab, RX + RW - 108, H - 50, 108, 34, () => "Quit", () => BeginInvoke(new Action(mgr.Quit)));
         }
+
+        void BroomButton(int onTab, float y) =>
+            Button(onTab, 24, y, 252, 34, () => mgr.Sweeping ? "Put the broom away" : "Sweep up remains", mgr.ToggleBroom, () => mgr.HasRemains && !mgr.Hidden);
 
         /// <summary>Places the spider tabs and the + after them; called when spiders come or go.</summary>
         void LayoutTabs()
@@ -287,6 +294,7 @@ namespace DeskSpider
 
             LayoutTabs();
             var sp = Picked;
+            if (nameBox != null && !mgr.Spiders.Contains(renaming)) EndRename(false);
             if (sp != shownSpider || (sp != null && sp.Theme != shown)) ShowSpider(sp);
             if (tab == SpiderTab) AnimatePreview(sp, dt);
 
@@ -383,6 +391,8 @@ namespace DeskSpider
                 PaintTotals(g);
                 Label(g, "Build a web when left alone for", WebY - 22);
                 Label(g, "Break reminders every", BreakY - 22);
+                Say(g, $"Below {Spider.RageAt:0}% food a spider attacks everything, weaker spiders too, and the loser", small, Dim, new RectangleF(RX, ToggleY + 102, RW, 18), Near);
+                Say(g, $"gets eaten. You are warned at {Spider.WarnAt:0}%. Off: a spider at 0% just rests until it is fed.", small, Dim, new RectangleF(RX, ToggleY + 120, RW, 18), Near);
                 foreach (var y in new[] { WebY, BreakY }) Fill(g, new RectangleF(RX, y, RW, 30), 8, Surface);
             }
 
@@ -501,6 +511,7 @@ namespace DeskSpider
             Say(g, mgr.Hidden ? "Hidden" : m.Activity, small, Dim, new RectangleF(24, TopY + 229, 250, 20), Near);
             Bar(g, "Fed", m.Hunger, TopY + 254);
             Bar(g, "Energy", m.Energy, TopY + 278);
+            Bar(g, "Strength", m.Theme.Strength * 10, TopY + 302, $"{m.Theme.Strength}/10");
         }
 
         void PaintTotals(Graphics g)
@@ -512,13 +523,13 @@ namespace DeskSpider
             Say(g, mgr.S.FliesEaten.ToString(), strong, Silk, new RectangleF(196, TopY + 256, 80, 20), Far);
         }
 
-        void Bar(Graphics g, string label, float value, float y)
+        void Bar(Graphics g, string label, float value, float y, string text = null)
         {
             Say(g, label, body, Silk, new RectangleF(24, y, 60, 20), Near);
             var r = new RectangleF(84, y + 6, 140, 8);
             Fill(g, r, 4, Line);
-            Fill(g, new RectangleF(r.X, r.Y, Math.Max(8, r.Width * value / 100), r.Height), 4, Amber);
-            Say(g, $"{value:0}%", strong, Silk, new RectangleF(226, y, 50, 20), Far);
+            Fill(g, new RectangleF(r.X, r.Y, Math.Max(8, r.Width * value / 100), r.Height), 4, text == null && value < Spider.WarnAt ? Alarm : Amber);
+            Say(g, text ?? $"{value:0}%", strong, Silk, new RectangleF(226, y, 50, 20), Far);
         }
 
         void PaintItem(Graphics g, Item it, bool focused)
@@ -598,6 +609,7 @@ namespace DeskSpider
         {
             if (nameBox != null) { EndRename(true); return; }
             if (Picked == null) return;
+            renaming = Picked;
             nameBox = new TextBox
             {
                 BorderStyle = BorderStyle.FixedSingle, BackColor = Surface, ForeColor = Silk, MaxLength = 20, Text = Picked.Name,
@@ -616,7 +628,7 @@ namespace DeskSpider
             if (nameBox == null) return;
             var box = nameBox;
             nameBox = null;
-            if (save) mgr.Rename(Picked, box.Text);
+            if (save) mgr.Rename(renaming, box.Text);
             renameItem.Text = () => "Rename";
             Controls.Remove(box);
             box.Font.Dispose();
